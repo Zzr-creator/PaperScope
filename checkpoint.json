@@ -32,7 +32,8 @@
     "多概念主题拆分、题名摘要 AND 检索、缩写完整词匹配与概念覆盖排序",
     "中英文混合词组拆分及七组多概念组合稳定性回归",
     "AND/OR 概念关系、NOT 排除概念、多排除词 OR 组合及逻辑条件订阅",
-    "空输入与超长概念边界回归及有效检索旧提示清除"
+    "空输入与超长概念边界回归及有效检索旧提示清除",
+    "不可解析知识库域名自动退出首选与 PDF 入口并明确标记"
   ],
   "verified": [
     "OpenAlex 实时接口返回真实数据，组合筛选当前页为 12 篇",
@@ -62,6 +63,7 @@
     "单概念 NOT、多排除词 OR、逻辑提示与筛选标签、订阅签名均通过，400px 控件可见且无横向溢出",
     "连续高频回归中 OpenAlex 偶发 429，页面正确显示稍后重试；逻辑回归隔离 Edge 无运行时错误",
     "空主题和纯空格均零 API 请求并聚焦提示，1200 字符英文与 405 字符中文检索正常结束，旧错误提示及时清除",
+    "RCEES 知识库域名实测 NXDOMAIN，对应论文自动改选经 NCBI 核验的 PubMed 记录，备用来源显示域名不可解析",
     "隔离浏览器配置、测试脚本和截图已清理"
   ],
   "lastAccessRegression": {
@@ -123,6 +125,16 @@
     "longChineseOutcome": "12 papers",
     "staleToastCleared": true,
     "mobileWidth": 400,
+    "appRuntimeErrors": 0
+  },
+  "lastUnresolvableHostRegression": {
+    "status": "passed",
+    "work": "W2390510015",
+    "unresolvableHost": "ir.rcees.ac.cn",
+    "dnsStatus": "NXDOMAIN",
+    "primaryUrl": "https://pubmed.ncbi.nlm.nih.gov/23189682",
+    "pubmedRecordVerified": true,
+    "backupFlag": "域名不可解析",
     "appRuntimeErrors": 0
   },
   "lastRegression": {

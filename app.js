@@ -1,6 +1,7 @@
 const API_BASE = 'https://api.openalex.org/works';
 const DOI_API_BASE = 'https://api.crossref.org/works/';
 const DOI_RA_BASE = 'https://doi.org/ra/';
+const UNRESOLVABLE_HOSTS = new Set(['ir.rcees.ac.cn']);
 const PAGE_SIZE = 12;
 const CURRENT_YEAR = new Date().getFullYear();
 const languageNames = {
@@ -241,6 +242,10 @@ function isHandle(option) {
   return new URL(option.url).hostname === 'hdl.handle.net';
 }
 
+function hasUnresolvableHost(option) {
+  return UNRESOLVABLE_HOSTS.has(new URL(option.url).hostname.toLocaleLowerCase());
+}
+
 function isSpecificPaperPage(option) {
   if (option.isDOI || isPmcArticle(option) || option.kind === 'pdf') return true;
   if (isMetadataOnlyUrl(option)) return false;
@@ -255,6 +260,7 @@ function isSpecificPaperPage(option) {
 
 function accessScore(option, paper) {
   if (option.isOpenAlex) return -100;
+  if (hasUnresolvableHost(option)) return -120;
   if (option.kind === 'page' && isPmcArticle(option)) return 140;
   if (option.isDOI) {
     if (paper.doiStatus === 'verified') return 130;
@@ -277,10 +283,10 @@ function accessScore(option, paper) {
 }
 
 function applyPrimaryAccess(paper) {
-  const pages = paper.accessOptions.filter(option => option.kind === 'page');
+  const pages = paper.accessOptions.filter(option => option.kind === 'page' && !hasUnresolvableHost(option));
   const primaryAccess = [...pages].sort((a, b) => accessScore(b, paper) - accessScore(a, paper))[0];
   const primaryPdf = [...paper.accessOptions]
-    .filter(option => option.kind === 'pdf')
+    .filter(option => option.kind === 'pdf' && !hasUnresolvableHost(option))
     .sort((a, b) => accessScore(b, paper) - accessScore(a, paper))[0];
   paper.url = primaryAccess?.url || paper.openalexUrl;
   paper.primarySource = primaryAccess?.sourceName || 'OpenAlex 条目';
@@ -802,6 +808,7 @@ function openSources(paper) {
     const recommended = option.url === paper.url;
     const flags = [
       recommended ? '<span class="access-recommended">首选</span>' : '',
+      hasUnresolvableHost(option) ? '<span>域名不可解析</span>' : '',
       option.isRepository ? '<span>开放知识库</span>' : '',
       option.kind === 'pdf' ? '<span>PDF</span>' : '',
       option.isOA && !option.isOpenAlex ? '<span>开放获取</span>' : '',
@@ -823,7 +830,7 @@ function openSources(paper) {
     <p class="modal-eyebrow">ACCESS OPTIONS · 真实来源</p>
     <h2 id="modalTitle">选择论文访问入口</h2>
     <p class="citation-intro">${escapeHTML(paper.title)}</p>
-    <div class="access-tip">首选入口优先使用 PMC 正文、已登记 DOI 的出版商论文页和具体知识库论文页；OAI、导出及检索页会降级。标有“题名已核验”的 DOI 已核对登记题名。403 或人机验证不代表论文不存在，可在浏览器中完成验证。</div>
+    <div class="access-tip">首选入口优先使用 PMC 正文、已登记 DOI 的出版商论文页和具体知识库论文页；OAI、导出、检索页及已确认不可解析的域名不会作为首选。标有“题名已核验”的 DOI 已核对登记题名。403 或人机验证不代表论文不存在，可在浏览器中完成验证。</div>
     <div class="access-list">${rows}</div>
     <section class="cnki-search">
       <h3>中国知网检索</h3>

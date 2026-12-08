@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="PaperScope 论文查找器：按主题、观点、年份和语言检索真实论文，查看内容速览并生成规范引用。">
+  <title>PaperScope · 论文查找器</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231c5d53'/%3E%3Cpath d='M18 16h22a6 6 0 0 1 6 6v26H24a6 6 0 0 1-6-6V16Z' fill='%23fff'/%3E%3Cpath d='M25 25h14M25 32h14M25 39h9' stroke='%231c5d53' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./" aria-label="PaperScope 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M7 5.5h13a4 4 0 0 1 4 4v17H11a4 4 0 0 1-4-4v-17Z" stroke="currentColor" stroke-width="1.8"/><path d="M11.5 11h8M11.5 15.5h8M11.5 20h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </span>
+        <span class="brand-name">PaperScope<span>论文查找器</span></span>
+      </a>
+      <div class="header-right">
+        <span class="source-status"><i></i> OpenAlex 开放数据</span>
+        <span class="header-divider"></span>
+        <button class="text-button" id="libraryButton" type="button">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4Z" stroke="currentColor" stroke-width="1.7"/><path d="M8 4v16M11 8h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          文献库 <span class="header-count" id="libraryCount">0</span>
+        </button>
+        <button class="text-button" id="guideButton" type="button">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M9.8 9a2.3 2.3 0 0 1 4.45.8c0 1.8-2.25 2-2.25 3.7M12 17h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          使用指南
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-shell">
+    <section class="hero" aria-labelledby="heroTitle">
+      <div>
+        <p class="eyebrow"><span></span> EXPLORE WHAT MATTERS</p>
+        <h1 id="heroTitle">让好研究，<em>更快被发现。</em></h1>
+        <p class="hero-description">输入你的研究问题，从全球开放文献中找到相关论文、读懂核心内容，并生成规范引用。</p>
+      </div>
+      <div class="hero-note" aria-hidden="true">
+        <span class="note-line"></span>
+        <span>SEARCH · READ · CITE</span>
+      </div>
+    </section>
+
+    <section class="search-panel" aria-label="论文检索条件">
+      <form id="searchForm" novalidate>
+        <div class="primary-fields">
+          <div class="field topic-field">
+            <label for="topic">研究主题 <span>必填</span></label>
+            <div class="input-wrap">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <input id="topic" name="topic" type="text" placeholder="例如：生成式人工智能对高等教育的影响" autocomplete="off" required>
+              <kbd>Ctrl K</kbd>
+            </div>
+          </div>
+          <div class="field perspective-field">
+            <label for="perspective">相关观点 <span class="optional">选填</span></label>
+            <div class="input-wrap">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4 12.74V19h8v-3.26A7 7 0 0 0 12 3Z" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 22h5M9 10.5l2 2 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <input id="perspective" name="perspective" type="text" placeholder="例如：批判性思维、学术诚信、学科差异" autocomplete="off">
+            </div>
+          </div>
+        </div>
+
+        <div class="search-intelligence">
+          <label class="toggle-label expansion-toggle" for="expandTerms">
+            <input id="expandTerms" name="expandTerms" type="checkbox" role="switch">
+            <span class="toggle-track"><i></i></span>
+            <span>扩展中英文主题词并增强语义匹配</span>
+          </label>
+          <span class="expansion-hint" id="expansionHint">适合跨语言检索与相近概念扩展</span>
+        </div>
+
+        <div class="boolean-search" aria-label="布尔逻辑检索">
+          <div class="boolean-field">
+            <label for="conceptLogic">概念逻辑</label>
+            <div class="select-wrap">
+              <select id="conceptLogic" name="conceptLogic">
+                <option value="AND">AND · 同时包含全部概念</option>
+                <option value="OR">OR · 包含任一概念</option>
+              </select>
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+          </div>
+          <div class="boolean-field exclude-topic-field">
+            <label for="excludeTopic">NOT 排除概念 <span>选填</span></label>
+            <input id="excludeTopic" name="excludeTopic" type="text" placeholder="例如：cancer, chemotherapy（多个排除概念用逗号分隔）" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="filter-row">
+          <div class="filter-field year-field">
+            <label for="yearFrom">发表时间</label>
+            <div class="year-range">
+              <input id="yearFrom" name="yearFrom" type="number" min="1000" max="2027" placeholder="起始年份" aria-label="起始年份">
+              <span>—</span>
+              <input id="yearTo" name="yearTo" type="number" min="1000" max="2027" placeholder="结束年份" aria-label="结束年份">
+            </div>
+          </div>
+          <div class="filter-field">
+            <label for="language">语言版本</label>
+            <div class="select-wrap">
+              <select id="language" name="language">
+                <option value="">不限语言</option>
+                <option value="zh">中文</option>
+                <option value="en">English</option>
+                <option value="ja">日本語</option>
+                <option value="ko">한국어</option>
+                <option value="de">Deutsch</option>
+                <option value="fr">Français</option>
+                <option value="es">Español</option>
+                <option value="pt">Português</option>
+                <option value="ru">Русский</option>
+              </select>
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+          </div>
+          <div class="filter-field">
+            <label for="paperType">文献类型</label>
+            <div class="select-wrap">
+              <select id="paperType" name="paperType">
+                <option value="">全部类型</option>
+                <option value="article">期刊论文</option>
+                <option value="review">综述</option>
+                <option value="conference">会议论文</option>
+                <option value="preprint">预印本</option>
+                <option value="book-chapter">图书章节</option>
+              </select>
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+          </div>
+          <div class="filter-field oa-field">
+            <label>开放获取</label>
+            <label class="toggle-label" for="openAccess">
+              <input id="openAccess" name="openAccess" type="checkbox" role="switch">
+              <span class="toggle-track"><i></i></span>
+              <span>仅看可免费阅读的论文</span>
+            </label>
+          </div>
+          <button class="search-button" type="submit">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <span>查找论文</span>
+          </button>
+        </div>
+      </form>
+      <div class="quick-searches">
+        <span>试试这些</span>
+        <button type="button" data-query="大语言模型与高等教育" data-perspective="批判性思维、学术诚信">大语言模型与教育 <span>↗</span></button>
+        <button type="button" data-query="urban heat island mitigation" data-perspective="green infrastructure">城市热岛效应 <span>↗</span></button>
+        <button type="button" data-query="lithium ion battery recycling" data-perspective="circular economy">锂电池回收 <span>↗</span></button>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <div class="results-column">
+        <div class="results-toolbar">
+          <div class="results-heading">
+            <h2>检索结果 <span id="resultCount"></span></h2>
+            <p id="resultContext">全球开放文献，一站检索</p>
+          </div>
+          <div class="results-actions" id="resultsActions" hidden>
+            <button class="icon-text-button" id="insightsButton" type="button" title="查看引用网络、研究时间线、经典与前沿论文">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="6" cy="17" r="2.5" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="6" r="2.5" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="15" r="2.5" stroke="currentColor" stroke-width="1.5"/><path d="m7.5 14.8 3-6.5m3.3-.2 3.7 4.7M8.5 17h8" stroke="currentColor" stroke-width="1.5"/></svg>
+              <span>研究图谱</span>
+            </button>
+            <button class="icon-text-button" id="compareButton" type="button" title="选择论文后打开对比矩阵" disabled>
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5h6v14H4zm10 0h6v14h-6zM6 9h2m8 0h2M6 13h2m8 0h2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>对比 0</span>
+            </button>
+            <button class="icon-text-button" id="subscribeButton" type="button" title="保存当前检索并在网页打开时检查新论文">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 5 2 7H4c0-2 2-2 2-7Zm4 10h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>订阅</span>
+            </button>
+            <label class="sort-control" for="sortBy">
+              <span>排序</span>
+              <select id="sortBy">
+                <option value="relevance">相关度</option>
+                <option value="cited_by_count:desc">被引最多</option>
+                <option value="publication_date:desc">最新发表</option>
+              </select>
+            </label>
+            <button class="icon-text-button" id="exportButton" type="button" title="导出当前页为 CSV">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 15v5h14v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              导出
+            </button>
+          </div>
+        </div>
+
+        <div id="activeFilters" class="active-filters" hidden></div>
+        <div id="results" class="results-list" aria-live="polite">
+          <div class="welcome-state">
+            <div class="welcome-visual" aria-hidden="true">
+              <div class="paper paper-back"><i></i><i></i><i></i></div>
+              <div class="paper paper-front">
+                <span class="paper-label">RESEARCH</span>
+                <i></i><i></i><i></i><i></i>
+                <div class="paper-chart"><b></b><b></b><b></b><b></b><b></b></div>
+              </div>
+              <div class="visual-orbit orbit-one"></div>
+              <div class="visual-orbit orbit-two"></div>
+              <span class="visual-spark spark-one">✦</span>
+              <span class="visual-spark spark-two">✦</span>
+            </div>
+            <p class="welcome-kicker">YOUR NEXT DISCOVERY STARTS HERE</p>
+            <h3>每一篇好论文，都从一个好问题开始</h3>
+            <p>在上方输入主题，即可查找真实文献、阅读内容速览，<br>并获取 APA、MLA、GB/T 7714 等格式的完整引用。</p>
+            <div class="welcome-features">
+              <span><svg viewBox="0 0 20 20" fill="none"><path d="m5 10 3 3 7-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>真实来源链接</span>
+              <span><svg viewBox="0 0 20 20" fill="none"><path d="m5 10 3 3 7-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>公开摘要速览</span>
+              <span><svg viewBox="0 0 20 20" fill="none"><path d="m5 10 3 3 7-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>一键复制引用</span>
+            </div>
+          </div>
+        </div>
+        <nav id="pagination" class="pagination" aria-label="检索结果分页" hidden></nav>
+      </div>
+
+      <aside class="sidebar">
+        <section class="side-card tips-card">
+          <div class="side-card-heading">
+            <span class="heading-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3a7 7 0 0 0-4 12.74V19h8v-3.26A7 7 0 0 0 12 3Z" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 22h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+            <h3>让检索更精准</h3>
+          </div>
+          <ol class="tips-list">
+            <li><span>01</span><div><strong>先写核心主题</strong><p>使用具体概念，而不是完整句子，通常能找到更多相关研究。</p></div></li>
+            <li><span>02</span><div><strong>用观点缩小范围</strong><p>填入你关注的变量、立场或应用场景，结果会优先展示相关内容。</p></div></li>
+            <li><span>03</span><div><strong>组合筛选条件</strong><p>通过年份与语言控制范围，勾选开放获取可直接阅读全文。</p></div></li>
+          </ol>
+        </section>
+
+        <section class="side-card citation-card">
+          <div class="citation-top">
+            <span class="quote-mark">“</span>
+            <div><h3>规范引用，一步到位</h3><p>点击论文卡片上的「引用」</p></div>
+          </div>
+          <div class="format-tags"><span>APA 7</span><span>MLA 9</span><span>GB/T 7714</span><span>BibTeX</span></div>
+        </section>
+
+        <div class="data-note">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 4 7v5c0 4.6 3.4 7.8 8 9 4.6-1.2 8-4.4 8-9V7l-8-4Z" stroke="currentColor" stroke-width="1.5"/><path d="m8.5 12 2.2 2.2 4.8-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <p><strong>开放数据，真实链接</strong><br>文献信息来自 OpenAlex，摘要来自论文公开元数据。重要结论请阅读原文核验。</p>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <span>PaperScope</span>
+    <p>为每一次好奇，找到可靠的学术起点。</p>
+    <span class="footer-right">SEARCH WITH CLARITY</span>
+  </footer>
+
+  <div class="modal-overlay" id="modalOverlay" hidden>
+    <section class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <button class="modal-close" id="modalClose" type="button" aria-label="关闭弹窗">
+        <svg viewBox="0 0 24 24" fill="none"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <div id="modalContent"></div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

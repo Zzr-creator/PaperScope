@@ -1,0 +1,1570 @@
+const API_BASE = 'https://api.openalex.org/works';
+const DOI_API_BASE = 'https://api.crossref.org/works/';
+const DOI_RA_BASE = 'https://doi.org/ra/';
+const PAGE_SIZE = 12;
+const CURRENT_YEAR = new Date().getFullYear();
+const languageNames = {
+  zh: '中文', en: 'English', ja: '日本語', ko: '한국어', de: 'Deutsch',
+  fr: 'Français', es: 'Español', pt: 'Português', ru: 'Русский', it: 'Italiano'
+};
+const typeNames = {
+  article: '期刊论文', review: '综述', preprint: '预印本', 'book-chapter': '图书章节',
+  book: '图书', dissertation: '学位论文', editorial: '社论', letter: '通讯', report: '报告',
+  'proceedings-article': '会议论文', other: '研究文献'
+};
+const STORAGE_KEYS = {
+  library: 'paperscope.library.v1',
+  subscriptions: 'paperscope.subscriptions.v1'
+};
+const TOPIC_EXPANSIONS = [
+  { keys: ['artificial intelligence', '人工智能', 'ai'], terms: ['artificial intelligence', '人工智能', 'AI'] },
+  { keys: ['psychotherapy', 'psychological intervention', 'psychological treatment', '心理治疗', '心理干预', '心理咨询'], terms: ['psychotherapy', 'psychological intervention', 'psychological treatment', 'psychological counseling', 'psychological counselling', '心理治疗', '心理干预', '心理咨询'] },
+  { keys: ['urban heat island', '城市热岛'], terms: ['urban heat island', '城市热岛', 'urban overheating', 'heat island effect'] },
+  { keys: ['climate change', '气候变化'], terms: ['climate change', '气候变化', 'global warming', '全球变暖'] },
+  { keys: ['machine learning', '机器学习'], terms: ['machine learning', '机器学习', 'statistical learning', '统计学习'] },
+  { keys: ['deep learning', '深度学习'], terms: ['deep learning', '深度学习', 'neural network', '神经网络'] },
+  { keys: ['large language model', '大语言模型'], terms: ['large language model', '大语言模型', 'generative artificial intelligence', '生成式人工智能'] },
+  { keys: ['higher education', '高等教育'], terms: ['higher education', '高等教育', 'university education', '大学教育'] },
+  { keys: ['lithium ion battery', '锂离子电池', '锂电池'], terms: ['lithium ion battery', '锂离子电池', 'lithium battery recycling', '锂电池回收'] },
+  { keys: ['green infrastructure', '绿色基础设施'], terms: ['green infrastructure', '绿色基础设施', 'nature based solutions', '基于自然的解决方案'] },
+  { keys: ['circular economy', '循环经济'], terms: ['circular economy', '循环经济', 'resource recovery', '资源回收'] },
+  { keys: ['critical thinking', '批判性思维'], terms: ['critical thinking', '批判性思维', 'higher order thinking', '高阶思维'] }
+];
+
+const state = {
+  papers: [],
+  query: null,
+  page: 1,
+  total: 0,
+  elapsed: 0,
+  loading: false,
+  activeCitationFormat: 'apa',
+  activePaper: null,
+  requestController: null,
+  verificationController: null,
+  doiChecking: false,
+  lastFocusedElement: null,
+  comparePapers: [],
+  analysisPapers: [],
+  library: readStoredArray(STORAGE_KEYS.library),
+  subscriptions: readStoredArray(STORAGE_KEYS.subscriptions)
+};
+
+const els = {
+  form: document.getElementById('searchForm'),
+  topic: document.getElementById('topic'),
+  perspective: document.getElementById('perspective'),
+  yearFrom: document.getElementById('yearFrom'),
+  yearTo: document.getElementById('yearTo'),
+  language: document.getElementById('language'),
+  paperType: document.getElementById('paperType'),
+  openAccess: document.getElementById('openAccess'),
+  expandTerms: document.getElementById('expandTerms'),
+  expansionHint: document.getElementById('expansionHint'),
+  conceptLogic: document.getElementById('conceptLogic'),
+  excludeTopic: document.getElementById('excludeTopic'),
+  results: document.getElementById('results'),
+  resultCount: document.getElementById('resultCount'),
+  resultContext: document.getElementById('resultContext'),
+  resultsActions: document.getElementById('resultsActions'),
+  activeFilters: document.getElementById('activeFilters'),
+  sortBy: document.getElementById('sortBy'),
+  exportButton: document.getElementById('exportButton'),
+  insightsButton: document.getElementById('insightsButton'),
+  compareButton: document.getElementById('compareButton'),
+  subscribeButton: document.getElementById('subscribeButton'),
+  libraryButton: document.getElementById('libraryButton'),
+  libraryCount: document.getElementById('libraryCount'),
+  pagination: document.getElementById('pagination'),
+  guideButton: document.getElementById('guideButton'),
+  modalOverlay: document.getElementById('modalOverlay'),
+  modal: document.getElementById('modal'),
+  modalContent: document.getElementById('modalContent'),
+  modalClose: document.getElementById('modalClose'),
+  toast: document.getElementById('toast')
+};
+
+els.yearFrom.max = CURRENT_YEAR + 1;
+els.yearTo.max = CURRENT_YEAR + 1;
+
+function escapeHTML(value = '') {
+  return String(value).replace(/[&<>'"]/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+  })[char]);
+}
+
+function safeUrl(value) {
+  if (!value) return '';
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function readStoredArray(key) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key));
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredArray(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    showToast('浏览器存储空间不可用，请导出数据后重试', true);
+    return false;
+  }
+}
+
+function showToast(message, isError = false) {
+  clearTimeout(showToast.timer);
+  els.toast.textContent = message;
+  els.toast.className = `toast show${isError ? ' error' : ''}`;
+  showToast.timer = setTimeout(() => { els.toast.className = 'toast'; }, 3200);
+}
+
+function reconstructAbstract(invertedIndex) {
+  if (!invertedIndex || typeof invertedIndex !== 'object') return '';
+  const words = [];
+  Object.entries(invertedIndex).forEach(([word, positions]) => {
+    if (!Array.isArray(positions)) return;
+    positions.forEach(position => {
+      if (Number.isInteger(position) && position >= 0) words[position] = word;
+    });
+  });
+  return words.filter(Boolean).join(' ').replace(/\s+([,.;:!?，。；：！？])/g, '$1').trim();
+}
+
+function makeSummary(abstract) {
+  if (!abstract) return '该条目未提供公开摘要。可根据题名、来源与主题词初步判断相关性，并前往原文页面获取完整内容。';
+  const clean = abstract.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 290) return clean;
+  const sentences = clean.match(/[^.!?。！？]+[.!?。！？]?/g) || [clean];
+  let summary = '';
+  for (const sentence of sentences) {
+    if (summary && (summary + sentence).length > 290) break;
+    summary += sentence;
+    if (summary.length >= 145) break;
+  }
+  if (!summary) summary = clean.slice(0, 285);
+  if (summary.length < clean.length) summary = summary.trimEnd() + (summary.length >= 285 ? '…' : '');
+  return summary;
+}
+
+function getTopicSegments(topic) {
+  return topic.split(/[，,、；;|+]+/).flatMap(part => {
+    const trimmed = part.trim();
+    if (!/[\u3400-\u9fff]/.test(trimmed)) return [trimmed];
+    return trimmed.split(/\s+/).reduce((segments, token) => {
+      const previous = segments[segments.length - 1];
+      if (/^[a-z0-9-]+$/i.test(token) && previous && /^[a-z0-9 -]+$/i.test(previous)) {
+        segments[segments.length - 1] = `${previous} ${token}`;
+      } else {
+        segments.push(token);
+      }
+      return segments;
+    }, []);
+  }).filter(Boolean);
+}
+
+function groupMatchesSegment(group, segment) {
+  const normalized = segment.toLocaleLowerCase();
+  return group.keys.some(key => {
+    const normalizedKey = key.toLocaleLowerCase();
+    if (normalizedKey === 'ai') return normalized === 'ai' || /\bai\b/i.test(normalized);
+    return normalized.includes(normalizedKey) || (normalized.length >= 4 && normalizedKey.includes(normalized));
+  });
+}
+
+function getTopicGroups(topic) {
+  const groups = [];
+  getTopicSegments(topic).forEach(segment => {
+    const matches = TOPIC_EXPANSIONS.filter(group => groupMatchesSegment(group, segment));
+    if (!matches.length) {
+      groups.push([segment]);
+      return;
+    }
+    matches.forEach((group, index) => {
+      const terms = matches.length === 1 && index === 0 ? [segment, ...group.terms] : group.terms;
+      groups.push([...new Map(terms.map(term => [term.toLocaleLowerCase(), term])).values()]);
+    });
+  });
+  return [...new Map(groups.map(group => [group.map(term => term.toLocaleLowerCase()).join('|'), group])).values()];
+}
+
+function getExpandedTerms(topic) {
+  if (!topic.trim()) return [];
+  const terms = [topic.trim(), ...getTopicGroups(topic).flat()];
+  return [...new Map(terms.map(term => [term.toLocaleLowerCase(), term])).values()];
+}
+
+function updateExpansionHint() {
+  const terms = getExpandedTerms(els.topic.value);
+  const groups = getTopicGroups(els.topic.value);
+  const excludeGroups = getTopicGroups(els.excludeTopic.value);
+  const operator = els.conceptLogic.value;
+  let hint;
+  if (groups.length > 1) {
+    hint = `已识别 ${groups.length} 个概念，将用 ${operator} ${operator === 'AND' ? '同时' : '任一'}匹配：${groups.map(group => group[0]).join(` ${operator} `)}`;
+  } else if (!els.expandTerms.checked) {
+    hint = '开启后将扩展内置中英文主题词，并按题名、摘要和主题匹配排序';
+  } else {
+    hint = terms.length > 1 ? `将扩展：${terms.slice(1).join(' · ')}` : '此主题暂无内置扩展词，将保留原主题检索';
+  }
+  if (excludeGroups.length) hint += `；NOT 排除：${excludeGroups.map(group => group[0]).join('、')}`;
+  els.expansionHint.textContent = hint;
+}
+
+function updateLibraryCount() {
+  els.libraryCount.textContent = String(state.library.length);
+  els.libraryCount.hidden = !state.library.length;
+}
+
+function isPmcArticle(option) {
+  const url = new URL(option.url);
+  return (url.hostname === 'pmc.ncbi.nlm.nih.gov' && /^\/articles\/PMC\d+/i.test(url.pathname)) ||
+    (url.hostname === 'www.ncbi.nlm.nih.gov' && /^\/pmc\/articles\/(PMC)?\d+/i.test(url.pathname));
+}
+
+function isMetadataOnlyUrl(option) {
+  const path = new URL(option.url).pathname.toLocaleLowerCase();
+  return /\/(oai|oai2|oai_pmh|export|exportcitation|citation|cite)(\/|$)/.test(path);
+}
+
+function isHandle(option) {
+  return new URL(option.url).hostname === 'hdl.handle.net';
+}
+
+function isSpecificPaperPage(option) {
+  if (option.isDOI || isPmcArticle(option) || option.kind === 'pdf') return true;
+  if (isMetadataOnlyUrl(option)) return false;
+  const url = new URL(option.url);
+  const path = url.pathname.toLocaleLowerCase();
+  if (!path || path === '/') return false;
+  if (/(search|defaultresult|browse|catalog|collection)/.test(path) && !/(article|record|handle|item)/.test(path)) return false;
+  const segments = path.split('/').filter(Boolean);
+  return /(article|articles|handle|item|record|publication|view|content|abs|full|work|preprint|paper|\d{4,})/.test(path) ||
+    (segments.length >= 3 && /\d/.test(segments[segments.length - 1]));
+}
+
+function accessScore(option, paper) {
+  if (option.isOpenAlex) return -100;
+  if (option.kind === 'page' && isPmcArticle(option)) return 140;
+  if (option.isDOI) {
+    if (paper.doiStatus === 'verified') return 130;
+    if (paper.doiStatus === 'registered') return 120;
+    if (paper.doiStatus === 'unregistered' || paper.doiStatus === 'mismatch') return -40;
+    return 115;
+  }
+  if (isHandle(option)) return 10;
+  const specific = isSpecificPaperPage(option);
+  const metadataOnly = isMetadataOnlyUrl(option);
+  if (option.kind === 'page' && specific && !metadataOnly) {
+    if (option.isOA && !option.isRepository) return 105;
+    if (option.isOA && option.isRepository) return 90;
+    return 70;
+  }
+  if (option.kind === 'pdf' && option.isOA && specific) return 80;
+  if (option.kind === 'pdf') return 55;
+  if (metadataOnly) return 20;
+  return option.isOA ? 45 : 30;
+}
+
+function applyPrimaryAccess(paper) {
+  const pages = paper.accessOptions.filter(option => option.kind === 'page');
+  const primaryAccess = [...pages].sort((a, b) => accessScore(b, paper) - accessScore(a, paper))[0];
+  const primaryPdf = [...paper.accessOptions]
+    .filter(option => option.kind === 'pdf')
+    .sort((a, b) => accessScore(b, paper) - accessScore(a, paper))[0];
+  paper.url = primaryAccess?.url || paper.openalexUrl;
+  paper.primarySource = primaryAccess?.sourceName || 'OpenAlex 条目';
+  paper.isRepositoryAccess = Boolean(primaryAccess?.isRepository);
+  paper.primaryKind = !primaryAccess ? 'openalex' :
+    isPmcArticle(primaryAccess) ? 'fulltext' :
+      primaryAccess.isDOI ? 'publisher' :
+        isMetadataOnlyUrl(primaryAccess) ? 'record' :
+          primaryAccess.isRepository ? 'repository' : 'publisher';
+  paper.pdf = primaryPdf?.url || '';
+}
+
+function normalizePaper(raw) {
+  const abstract = reconstructAbstract(raw.abstract_inverted_index);
+  const source = raw.primary_location?.source || raw.best_oa_location?.source || {};
+  const authors = (raw.authorships || []).map(item => item.author?.display_name).filter(Boolean);
+  const concepts = (raw.topics?.length ? raw.topics : raw.concepts || [])
+    .map(item => item.display_name)
+    .filter(Boolean)
+    .slice(0, 4);
+  const isConference = source.type === 'conference' || raw.type === 'proceedings-article';
+  const doi = raw.doi ? raw.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '') : '';
+  const accessOptions = [];
+  const seenUrls = new Set();
+  const addAccess = (rawUrl, location = {}, kind = 'page') => {
+    const url = safeUrl(rawUrl);
+    if (!url || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    accessOptions.push({
+      url,
+      kind,
+      sourceName: location.source?.display_name || (kind === 'pdf' ? '开放 PDF' : '论文来源'),
+      sourceType: location.source?.type || '',
+      isOA: Boolean(location.is_oa),
+      isRepository: location.source?.type === 'repository',
+      isDOI: /^https?:\/\/(dx\.)?doi\.org\//i.test(url),
+      isOpenAlex: false
+    });
+  };
+
+  const locations = Array.isArray(raw.locations) ? raw.locations : [];
+  [raw.best_oa_location, raw.primary_location, ...locations].filter(Boolean).forEach(location => {
+    addAccess(location.landing_page_url, location, 'page');
+    addAccess(location.pdf_url, location, 'pdf');
+  });
+  if (doi && !seenUrls.has(`https://doi.org/${doi}`)) {
+    addAccess(`https://doi.org/${doi}`, { source: { display_name: 'DOI 出版商页面' }, is_oa: raw.open_access?.is_oa }, 'page');
+  }
+  const openalexUrl = safeUrl(raw.id);
+
+  const paper = {
+    id: raw.id || raw.doi || raw.display_name,
+    title: raw.display_name || '题名未提供',
+    authors,
+    abstract,
+    summary: makeSummary(abstract),
+    year: raw.publication_year || '',
+    date: raw.publication_date || '',
+    source: source.display_name || '来源信息未提供',
+    sourceType: source.type || '',
+    type: isConference ? 'proceedings-article' : (raw.type || 'other'),
+    language: raw.language || '',
+    doi,
+    doiStatus: 'unknown',
+    url: '',
+    primarySource: '',
+    primaryKind: 'openalex',
+    isRepositoryAccess: false,
+    pdf: '',
+    openalexUrl,
+    accessOptions,
+    citedBy: raw.cited_by_count || 0,
+    isOA: Boolean(raw.open_access?.is_oa),
+    biblio: raw.biblio || {},
+    concepts,
+    referencedWorks: Array.isArray(raw.referenced_works) ? raw.referenced_works.filter(Boolean) : [],
+    matchTerms: [],
+    matchScore: 0
+  };
+  applyPrimaryAccess(paper);
+  return paper;
+}
+
+function normalizeTitle(title) {
+  return String(title || '').normalize('NFKC').toLocaleLowerCase()
+    .replace(/<[^>]*>/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function titleMatchesRegistration(title, registeredTitle) {
+  const expected = normalizeTitle(title);
+  const registered = normalizeTitle(registeredTitle);
+  if (!expected || !registered) return false;
+  if (expected === registered) return true;
+  if (Math.min(expected.length, registered.length) >= 24 && (expected.includes(registered) || registered.includes(expected))) return true;
+  const expectedTokens = new Set(expected.split(' ').filter(token => token.length > 2));
+  const registeredTokens = new Set(registered.split(' ').filter(token => token.length > 2));
+  if (!expectedTokens.size || !registeredTokens.size) return false;
+  const overlap = [...expectedTokens].filter(token => registeredTokens.has(token)).length;
+  return overlap / Math.max(expectedTokens.size, registeredTokens.size) >= 0.75;
+}
+
+async function verifyDoiRegistration(paper, signal) {
+  const response = await fetch(`${DOI_API_BASE}${encodeURIComponent(paper.doi)}`, {
+    signal,
+    headers: { Accept: 'application/json' }
+  });
+  if (response.status === 404) {
+    const raResponse = await fetch(`${DOI_RA_BASE}${encodeURIComponent(paper.doi)}`, {
+      signal,
+      headers: { Accept: 'application/json' }
+    });
+    if (!raResponse.ok) return;
+    const registration = (await raResponse.json())?.[0];
+    if (registration?.RA) paper.doiStatus = 'registered';
+    else if (registration?.status === 'DOI does not exist') paper.doiStatus = 'unregistered';
+    return;
+  }
+  if (!response.ok) return;
+  const data = await response.json();
+  const registeredTitle = data.message?.title?.[0] || '';
+  if (!registeredTitle) return;
+  paper.doiStatus = titleMatchesRegistration(paper.title, registeredTitle) ? 'verified' : 'mismatch';
+}
+
+function startDoiVerification(papers) {
+  state.verificationController?.abort();
+  const candidates = papers.filter(paper => paper.doi);
+  state.doiChecking = Boolean(candidates.length);
+  if (!candidates.length) return;
+  const controller = new AbortController();
+  state.verificationController = controller;
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  (async () => {
+    try {
+      for (const paper of candidates) {
+        if (controller.signal.aborted) break;
+        await verifyDoiRegistration(paper, controller.signal);
+        applyPrimaryAccess(paper);
+        await new Promise(resolve => setTimeout(resolve, 240));
+      }
+    } catch {
+      // DOI 核验是增强步骤；网络或限流失败时保留原检索结果。
+    } finally {
+      clearTimeout(timeout);
+      if (state.verificationController !== controller) return;
+      state.verificationController = null;
+      state.doiChecking = false;
+      if (state.papers === papers && !state.loading) renderResults();
+    }
+  })();
+}
+
+function readQuery() {
+  const topic = els.topic.value.trim();
+  const yearFrom = els.yearFrom.value ? Number(els.yearFrom.value) : null;
+  const yearTo = els.yearTo.value ? Number(els.yearTo.value) : null;
+  els.topic.classList.toggle('invalid', !topic);
+  if (!topic) {
+    els.topic.focus();
+    showToast('请先输入一个研究主题', true);
+    return null;
+  }
+  if ((yearFrom !== null && (yearFrom < 1000 || yearFrom > CURRENT_YEAR + 1)) ||
+      (yearTo !== null && (yearTo < 1000 || yearTo > CURRENT_YEAR + 1))) {
+    showToast(`请输入 1000 至 ${CURRENT_YEAR + 1} 之间的年份`, true);
+    return null;
+  }
+  if (yearFrom !== null && yearTo !== null && yearFrom > yearTo) {
+    showToast('起始年份不能晚于结束年份', true);
+    els.yearFrom.focus();
+    return null;
+  }
+  return {
+    topic,
+    perspective: els.perspective.value.trim(),
+    yearFrom,
+    yearTo,
+    language: els.language.value,
+    type: els.paperType.value,
+    openAccess: els.openAccess.checked,
+    expandTerms: els.expandTerms.checked,
+    conceptLogic: els.conceptLogic.value === 'OR' ? 'OR' : 'AND',
+    excludeTopic: els.excludeTopic.value.trim(),
+    expandedTerms: els.expandTerms.checked ? getExpandedTerms(topic) : [topic]
+  };
+}
+
+function buildGroupClause(group) {
+  const hasPhrase = group.some(term => term.trim().includes(' '));
+  const searchTerms = group.filter(term => !(hasPhrase && /^[a-z0-9]{1,3}$/i.test(term)));
+  const clauses = searchTerms.map(term => `"${term.replace(/"/g, '')}"`);
+  return clauses.length > 1 ? `(${clauses.join(' OR ')})` : clauses[0];
+}
+
+function buildApiUrl(query, page, perPage = PAGE_SIZE, sort = els.sortBy.value) {
+  const groups = query.expandTerms ? getTopicGroups(query.topic) : getTopicSegments(query.topic).map(term => [term]);
+  const excludeGroups = query.excludeTopic
+    ? (query.expandTerms ? getTopicGroups(query.excludeTopic) : getTopicSegments(query.excludeTopic).map(term => [term]))
+    : [];
+  const operator = query.conceptLogic === 'OR' ? 'OR' : 'AND';
+  const positiveSearch = groups.map(buildGroupClause).join(` ${operator} `);
+  const search = excludeGroups.length
+    ? `(${positiveSearch}) NOT (${excludeGroups.map(buildGroupClause).join(' OR ')})`
+    : positiveSearch;
+  const params = new URLSearchParams({
+    page: String(page),
+    'per-page': String(perPage)
+  });
+  const filters = [];
+  if (groups.length > 1 || excludeGroups.length) filters.push(`title_and_abstract.search:${search}`);
+  else params.set('search', search);
+  if (query.yearFrom) filters.push(`from_publication_date:${query.yearFrom}-01-01`);
+  if (query.yearTo) filters.push(`to_publication_date:${query.yearTo}-12-31`);
+  if (query.language) filters.push(`language:${query.language}`);
+  if (query.openAccess) filters.push('is_oa:true');
+  if (query.type === 'conference') filters.push('primary_location.source.type:conference');
+  else if (query.type) filters.push(`type:${query.type}`);
+  if (filters.length) params.set('filter', filters.join(','));
+  if (sort && sort !== 'relevance') params.set('sort', sort);
+  return `${API_BASE}?${params.toString()}`;
+}
+
+function textIncludesTerm(text, term) {
+  const needle = term.toLocaleLowerCase();
+  if (/^[a-z0-9]{1,3}$/.test(needle)) {
+    return new RegExp(`\\b${needle}\\b`, 'i').test(text);
+  }
+  return text.includes(needle);
+}
+
+function rankByPerspective(papers, perspective, semanticTerms = [], topicGroups = []) {
+  const focusTerms = perspective.split(/[，,、；;|]+/).map(term => term.trim()).filter(Boolean);
+  const terms = [...new Map([...focusTerms, ...semanticTerms].map(term => [term.toLocaleLowerCase(), term])).values()];
+  if (!terms.length) return papers;
+  papers.forEach(paper => {
+    const title = paper.title.toLocaleLowerCase();
+    const body = `${paper.abstract} ${paper.concepts.join(' ')}`.toLocaleLowerCase();
+    paper.topicCoverage = topicGroups.filter(group => group.some(term =>
+      textIncludesTerm(title, term) || textIncludesTerm(body, term)
+    )).length;
+    paper.matchTerms = terms.filter(term => textIncludesTerm(title, term) || textIncludesTerm(body, term));
+    const textScore = paper.matchTerms.reduce((score, term) => {
+      const needle = term.toLocaleLowerCase();
+      const focusBonus = focusTerms.some(item => item.toLocaleLowerCase() === needle) ? 2 : 0;
+      return score + (textIncludesTerm(title, term) ? 3 : 1) + focusBonus;
+    }, 0);
+    const coverageBonus = paper.topicCoverage * 4 + (topicGroups.length > 1 && paper.topicCoverage === topicGroups.length ? 12 : 0);
+    paper.matchScore = textScore + coverageBonus;
+  });
+  if (els.sortBy.value === 'relevance') {
+    papers.sort((a, b) => (b.topicCoverage || 0) - (a.topicCoverage || 0) || b.matchScore - a.matchScore || b.citedBy - a.citedBy);
+  }
+  return papers;
+}
+
+async function performSearch(page = 1) {
+  const query = readQuery();
+  if (!query) return;
+  clearTimeout(showToast.timer);
+  els.toast.className = 'toast';
+  els.toast.textContent = '';
+  state.requestController?.abort();
+  state.verificationController?.abort();
+  state.doiChecking = false;
+  state.requestController = new AbortController();
+  state.query = query;
+  state.page = page;
+  state.loading = true;
+  renderLoading();
+  const startedAt = performance.now();
+
+  try {
+    const response = await fetch(buildApiUrl(query, page), {
+      signal: state.requestController.signal,
+      headers: { Accept: 'application/json' }
+    });
+    if (!response.ok) {
+      if (response.status === 429) throw new Error('检索请求较频繁，请稍等片刻后再试。');
+      if (response.status === 403) throw new Error('公开数据服务暂时拒绝了请求，请稍后重试。');
+      throw new Error(`文献服务暂时不可用（${response.status}），请稍后重试。`);
+    }
+    const data = await response.json();
+    state.papers = rankByPerspective(
+      (data.results || []).map(normalizePaper),
+      query.perspective,
+      query.expandTerms ? query.expandedTerms : [],
+      getTopicGroups(query.topic)
+    );
+    state.total = data.meta?.count || 0;
+    state.elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
+    state.loading = false;
+    startDoiVerification(state.papers);
+    renderResults();
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    state.loading = false;
+    state.papers = [];
+    state.total = 0;
+    renderError(error.message || '网络连接失败，请检查网络后重试。');
+  }
+}
+
+function renderLoading() {
+  els.resultCount.textContent = '';
+  els.resultContext.textContent = '正在连接全球开放文献数据库…';
+  els.resultsActions.hidden = true;
+  els.activeFilters.hidden = true;
+  els.pagination.hidden = true;
+  els.results.innerHTML = `<div class="loading-state" aria-label="正在检索">
+    ${Array.from({ length: 3 }, () => `<div class="skeleton-card">
+      <div class="skeleton short"></div><div class="skeleton title"></div>
+      <div class="skeleton title-second"></div><div class="skeleton lines"></div>
+      <div class="skeleton paragraph"></div></div>`).join('')}
+  </div>`;
+  const button = els.form.querySelector('.search-button');
+  button.disabled = true;
+  button.querySelector('span').textContent = '检索中…';
+}
+
+function restoreSearchButton() {
+  const button = els.form.querySelector('.search-button');
+  button.disabled = false;
+  button.querySelector('span').textContent = '查找论文';
+}
+
+function formatNumber(number) {
+  return new Intl.NumberFormat('zh-CN').format(number || 0);
+}
+
+function authorPreview(authors) {
+  if (!authors.length) return '作者信息未提供';
+  const preview = authors.slice(0, 3).join(', ');
+  return authors.length > 3 ? `${preview} 等 ${authors.length} 位作者` : preview;
+}
+
+function renderActiveFilters() {
+  const query = state.query;
+  const filters = [];
+  if (query.perspective) filters.push(`观点：${query.perspective}`);
+  if (query.yearFrom || query.yearTo) filters.push(`年份：${query.yearFrom || '最早'} — ${query.yearTo || '至今'}`);
+  if (query.language) filters.push(languageNames[query.language] || query.language);
+  if (query.type) filters.push(typeNames[query.type] || query.type);
+  if (query.openAccess) filters.push('开放获取');
+  if (getTopicGroups(query.topic).length > 1) filters.push(`逻辑：${query.conceptLogic === 'OR' ? 'OR 任一包含' : 'AND 同时包含'}`);
+  if (query.excludeTopic) filters.push(`NOT 排除：${query.excludeTopic}`);
+  if (query.expandTerms && query.expandedTerms.length > 1) filters.push(`扩展词：${query.expandedTerms.slice(1).join('、')}`);
+  els.activeFilters.innerHTML = filters.map(filter => `<span class="filter-chip">${escapeHTML(filter)}</span>`).join('');
+  els.activeFilters.hidden = !filters.length;
+}
+
+function primaryActionLabel(paper) {
+  if (paper.primaryKind === 'record') return '查看论文记录';
+  if (paper.primaryKind === 'openalex') return '查看文献条目';
+  if (paper.primaryKind === 'publisher') return '前往出版商论文页';
+  if (paper.primaryKind === 'repository') return '查看知识库论文页';
+  return paper.isOA ? '阅读开放全文' : '查看论文';
+}
+
+function paperCard(paper, index) {
+  const badges = [
+    `<span class="badge">${escapeHTML(typeNames[paper.type] || '研究文献')}</span>`,
+    paper.isOA ? '<span class="badge oa">开放获取</span>' : '',
+    paper.doiStatus === 'verified' ? '<span class="badge oa">DOI 题名已核验</span>' : '',
+    paper.doiStatus === 'registered' ? '<span class="badge oa">DOI 已登记</span>' : '',
+    paper.doiStatus === 'unregistered' ? '<span class="badge">DOI 未登记</span>' : '',
+    paper.doiStatus === 'mismatch' ? '<span class="badge">DOI 题名不匹配</span>' : '',
+    paper.language ? `<span class="badge lang">${escapeHTML(languageNames[paper.language] || paper.language.toUpperCase())}</span>` : '',
+    paper.matchTerms.length ? `<span class="badge match">语义匹配 · ${escapeHTML(paper.matchTerms.slice(0, 2).join('、'))}</span>` : ''
+  ].join('');
+  const concepts = paper.concepts.map(concept => `<span class="concept">${escapeHTML(concept)}</span>`).join('');
+  const paperLink = paper.url ? `<a class="card-button primary" href="${escapeHTML(paper.url)}" target="_blank" rel="noopener noreferrer" title="首选来源：${escapeHTML(paper.primarySource)}">
+    ${primaryActionLabel(paper)}<svg viewBox="0 0 16 16" fill="none"><path d="M5 11 11 5M5 5h6v6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></a>` : '';
+
+  return `<article class="paper-card" style="animation-delay:${Math.min(index * 35, 280)}ms">
+    <div class="card-topline">
+      <div class="card-badges">${badges}</div>
+      <label class="compare-check"><input type="checkbox" data-compare-id="${escapeHTML(paper.id)}" ${isPaperCompared(paper) ? 'checked' : ''}> 加入对比</label>
+    </div>
+    <h3 class="paper-title"><button type="button" data-action="detail" data-paper-id="${escapeHTML(paper.id)}">${escapeHTML(paper.title)}</button></h3>
+    <p class="paper-authors">${escapeHTML(authorPreview(paper.authors))}</p>
+    <p class="paper-source">${escapeHTML(paper.source)}<i>·</i>${escapeHTML(paper.year || '年份未知')}</p>
+    <div class="summary-box">
+      <div class="summary-label"><svg viewBox="0 0 16 16" fill="none"><path d="M3 2.5h10v11H3zM5.5 5.5h5M5.5 8h5M5.5 10.5h3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>内容速览</div>
+      <p>${escapeHTML(paper.summary)}</p>
+    </div>
+    ${concepts ? `<div class="concepts">${concepts}</div>` : ''}
+    <div class="card-footer">
+      <div class="paper-metrics">
+        <span><svg viewBox="0 0 16 16" fill="none"><path d="m3 11 3-3 2 2 4-5 1 1M3 2v11h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>被引 ${formatNumber(paper.citedBy)} 次</span>
+        ${paper.doi ? `<span title="DOI">DOI ${escapeHTML(paper.doi)}</span>` : '<span>开放文献条目</span>'}
+      </div>
+      <div class="card-actions">
+        <button class="card-button save-button${isPaperSaved(paper) ? ' saved' : ''}" type="button" data-action="save" data-paper-id="${escapeHTML(paper.id)}">${isPaperSaved(paper) ? '已收藏' : '收藏'}</button>
+        <button class="card-button cite" type="button" data-action="cite" data-paper-id="${escapeHTML(paper.id)}">
+          <svg viewBox="0 0 16 16" fill="none"><path d="M6.5 4C4 4.7 3 6.1 3 8.7V12h3.8V8.3H5.2c.1-1.5.8-2.3 2.2-2.8L6.5 4Zm6 0c-2.5.7-3.5 2.1-3.5 4.7V12h3.8V8.3h-1.6c.1-1.5.8-2.3 2.2-2.8l-.9-1.5Z" fill="currentColor"/></svg>引用</button>
+        <button class="card-button" type="button" data-action="sources" data-paper-id="${escapeHTML(paper.id)}" title="查看出版商、开放知识库与其他备用入口">备用来源</button>
+        ${paper.pdf ? `<a class="card-button" href="${escapeHTML(paper.pdf)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ''}
+        ${paperLink}
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderResults() {
+  restoreSearchButton();
+  renderActiveFilters();
+  els.resultsActions.hidden = false;
+  els.resultCount.textContent = `${formatNumber(state.total)} 篇`;
+  const checkedDois = state.papers.filter(paper => ['verified', 'registered', 'unregistered', 'mismatch'].includes(paper.doiStatus)).length;
+  const verificationText = state.doiChecking ? ' · 正在核验 DOI 入口' : (checkedDois ? ` · 已复核 ${checkedDois} 个 DOI` : '');
+  els.resultContext.textContent = `${state.query.topic} · ${state.elapsed} 秒${verificationText}`;
+  updateCompareButton();
+  updateSubscribeButton();
+  if (!state.papers.length) {
+    els.results.innerHTML = `<div class="state-panel">
+      <div class="state-icon"><svg viewBox="0 0 28 28" fill="none"><circle cx="12" cy="12" r="7" stroke="currentColor" stroke-width="1.6"/><path d="m17 17 5 5M8.5 12h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></div>
+      <h3>暂时没有找到匹配的论文</h3>
+      <p>试着减少筛选条件、使用更短的核心关键词，或将中文主题换成英文术语后重新检索。</p>
+      <button class="state-button" type="button" data-action="relax">清除部分筛选并重试</button>
+    </div>`;
+    els.pagination.hidden = true;
+    return;
+  }
+  els.results.innerHTML = state.papers.map(paperCard).join('');
+  renderPagination();
+}
+
+function renderError(message) {
+  restoreSearchButton();
+  els.resultCount.textContent = '';
+  els.resultContext.textContent = '检索未完成';
+  els.resultsActions.hidden = true;
+  els.pagination.hidden = true;
+  els.results.innerHTML = `<div class="state-panel">
+    <div class="state-icon"><svg viewBox="0 0 28 28" fill="none"><path d="M14 4 25 23H3L14 4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 10v6M14 20h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></div>
+    <h3>这次没有连接成功</h3><p>${escapeHTML(message)}</p>
+    <button class="state-button" type="button" data-action="retry">重新检索</button>
+  </div>`;
+}
+
+function renderPagination() {
+  const hasPrevious = state.page > 1;
+  const hasNext = state.papers.length === PAGE_SIZE && state.page * PAGE_SIZE < state.total;
+  els.pagination.hidden = !(hasPrevious || hasNext);
+  els.pagination.innerHTML = `
+    <button class="page-button" type="button" data-action="page" data-page="${state.page - 1}" ${hasPrevious ? '' : 'disabled'}>上一页</button>
+    <span class="page-indicator">第 ${state.page} 页${state.total ? ` · 约 ${Math.ceil(state.total / PAGE_SIZE)} 页` : ''}</span>
+    <button class="page-button" type="button" data-action="page" data-page="${state.page + 1}" ${hasNext ? '' : 'disabled'}>下一页</button>`;
+}
+
+function findPaper(id) {
+  return state.papers.find(paper => String(paper.id) === id);
+}
+
+function openModal(content, wide = false) {
+  state.lastFocusedElement = document.activeElement;
+  els.modal.classList.toggle('modal-wide', wide);
+  els.modalContent.innerHTML = content;
+  els.modalOverlay.hidden = false;
+  document.body.style.overflow = 'hidden';
+  els.modal.scrollTop = 0;
+  els.modalClose.focus();
+}
+
+function closeModal() {
+  els.modalOverlay.hidden = true;
+  document.body.style.overflow = '';
+  state.lastFocusedElement?.focus();
+}
+
+function openDetail(paper) {
+  state.activePaper = paper;
+  const concepts = paper.concepts.map(concept => `<span class="concept">${escapeHTML(concept)}</span>`).join('');
+  const doiLink = paper.doi ? `<a href="https://doi.org/${encodeURIComponent(paper.doi)}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(paper.doi)}">${escapeHTML(paper.doi)}</a>` : '<strong>未提供</strong>';
+  openModal(`<div class="modal-body">
+    <p class="modal-eyebrow">PAPER DETAILS · 论文详情</p>
+    <h2 id="modalTitle">${escapeHTML(paper.title)}</h2>
+    <p class="modal-meta">${escapeHTML(paper.authors.join(', ') || '作者信息未提供')}<br>${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</p>
+    <div class="modal-stats">
+      <span class="badge">${escapeHTML(typeNames[paper.type] || '研究文献')}</span>
+      ${paper.isOA ? '<span class="badge oa">开放获取</span>' : ''}
+      <span class="badge">被引 ${formatNumber(paper.citedBy)} 次</span>
+    </div>
+    <section class="modal-section"><h3>公开摘要</h3><p>${escapeHTML(paper.abstract || '数据库未提供该论文的公开摘要。请通过下方来源链接阅读原文，以免遗漏研究方法与结论。')}</p></section>
+    ${concepts ? `<section class="modal-section"><h3>研究主题</h3><div class="concepts">${concepts}</div></section>` : ''}
+    <section class="modal-section"><div class="detail-grid">
+      <div><span>发表日期</span><strong>${escapeHTML(paper.date || '未提供')}</strong></div>
+      <div><span>语言</span><strong>${escapeHTML(languageNames[paper.language] || paper.language || '未提供')}</strong></div>
+      <div><span>DOI</span>${doiLink}</div>
+      <div><span>开放获取</span><strong>${paper.isOA ? '是，可查找公开全文' : '未标记为开放获取'}</strong></div>
+    </div></section>
+    <div class="modal-actions">
+      ${paper.url ? `<a class="card-button primary" href="${escapeHTML(paper.url)}" target="_blank" rel="noopener noreferrer">${primaryActionLabel(paper)} <span>↗</span></a>` : ''}
+      <button class="card-button" type="button" data-modal-action="sources">全部访问方式</button>
+      <button class="card-button" type="button" data-modal-action="cite">生成完整引用</button>
+    </div>
+  </div>`);
+}
+
+function orderedAccessOptions(paper) {
+  const options = [...paper.accessOptions];
+  if (paper.openalexUrl && !options.some(option => option.url === paper.openalexUrl)) {
+    options.push({ url: paper.openalexUrl, kind: 'page', sourceName: 'OpenAlex 文献条目', isOA: true, isRepository: false, isDOI: false, isOpenAlex: true });
+  }
+  const score = option => (option.url === paper.url ? 1000 : 0) + accessScore(option, paper);
+  return options.sort((a, b) => score(b) - score(a));
+}
+
+function cnkiSearchUrl(paper) {
+  const query = encodeURIComponent(paper.title);
+  return `https://kns.cnki.net/kns8s/defaultresult/index?kw=${query}&korder=TI`;
+}
+
+function openSources(paper) {
+  state.activePaper = paper;
+  const options = orderedAccessOptions(paper);
+  const rows = options.map(option => {
+    const hostname = new URL(option.url).hostname.replace(/^www\./, '');
+    const recommended = option.url === paper.url;
+    const flags = [
+      recommended ? '<span class="access-recommended">首选</span>' : '',
+      option.isRepository ? '<span>开放知识库</span>' : '',
+      option.kind === 'pdf' ? '<span>PDF</span>' : '',
+      option.isOA && !option.isOpenAlex ? '<span>开放获取</span>' : '',
+      option.isDOI ? '<span>DOI</span>' : '',
+      option.isDOI && paper.doiStatus === 'verified' ? '<span>题名已核验</span>' : '',
+      option.isDOI && paper.doiStatus === 'registered' ? '<span>已登记</span>' : '',
+      option.isDOI && paper.doiStatus === 'unregistered' ? '<span>未登记</span>' : '',
+      option.isDOI && paper.doiStatus === 'mismatch' ? '<span>题名不匹配</span>' : ''
+    ].join('');
+    return `<a class="access-option" href="${escapeHTML(option.url)}" target="_blank" rel="noopener noreferrer">
+      <span class="access-icon">${option.kind === 'pdf' ? 'PDF' : '↗'}</span>
+      <span class="access-info"><strong>${escapeHTML(option.sourceName)}</strong><small>${escapeHTML(hostname)}</small></span>
+      <span class="access-flags">${flags}</span>
+      <span class="access-go">打开 ↗</span>
+    </a>`;
+  }).join('');
+  const cnkiUrl = cnkiSearchUrl(paper);
+  openModal(`<div class="modal-body">
+    <p class="modal-eyebrow">ACCESS OPTIONS · 真实来源</p>
+    <h2 id="modalTitle">选择论文访问入口</h2>
+    <p class="citation-intro">${escapeHTML(paper.title)}</p>
+    <div class="access-tip">首选入口优先使用 PMC 正文、已登记 DOI 的出版商论文页和具体知识库论文页；OAI、导出及检索页会降级。标有“题名已核验”的 DOI 已核对登记题名。403 或人机验证不代表论文不存在，可在浏览器中完成验证。</div>
+    <div class="access-list">${rows}</div>
+    <section class="cnki-search">
+      <h3>中国知网检索</h3>
+      <p>上方 PDF 无法打开时，可在中国知网按本篇论文题名检索。部分全文可能需要机构权限或付费，并可能出现人机验证。</p>
+      <div class="access-list">
+        <a class="access-option cnki-search-option" href="${escapeHTML(cnkiUrl)}" target="_blank" rel="noopener noreferrer">
+          <span class="access-icon">知</span>
+          <span class="access-info"><strong>中国知网（CNKI）</strong><small>按论文题名检索知网收录结果</small></span>
+          <span class="access-go">搜索 ↗</span>
+        </a>
+      </div>
+    </section>
+    <p class="access-footnote">论文入口来自 OpenAlex 位置元数据，DOI 核验使用 Crossref 与 DOI 注册机构数据；核验服务不可用时会保留原入口。知网链接为站外题名检索，收录与下载权限以知网页面为准。全程不经过代理或第三方转链。</p>
+  </div>`);
+}
+
+function paperKey(paper) {
+  return paper.doi ? `doi:${paper.doi.toLocaleLowerCase()}` : `id:${paper.id || paper.title}`;
+}
+
+function isPaperCompared(paper) {
+  return state.comparePapers.some(item => paperKey(item) === paperKey(paper));
+}
+
+function isPaperSaved(paper) {
+  return state.library.some(item => paperKey(item) === paperKey(paper));
+}
+
+function updateCompareButton() {
+  els.compareButton.querySelector('span').textContent = `对比 ${state.comparePapers.length}`;
+  els.compareButton.disabled = state.comparePapers.length < 2;
+}
+
+function toggleCompare(paperId, checked) {
+  const paper = findPaper(paperId);
+  if (!paper) return;
+  if (checked && !isPaperCompared(paper)) {
+    if (state.comparePapers.length >= 6) {
+      showToast('一次最多对比 6 篇论文', true);
+      const input = [...document.querySelectorAll('[data-compare-id]')].find(item => item.dataset.compareId === String(paper.id));
+      if (input) input.checked = false;
+      return;
+    }
+    state.comparePapers.push(paper);
+  } else if (!checked) {
+    state.comparePapers = state.comparePapers.filter(item => paperKey(item) !== paperKey(paper));
+  }
+  updateCompareButton();
+}
+
+function abstractSentences(paper) {
+  if (!paper.abstract) return [];
+  return (paper.abstract.match(/[^.!?。！？]+[.!?。！？]+|[^.!?。！？]+$/g) || [])
+    .map(sentence => sentence.trim()).filter(Boolean);
+}
+
+function findAbstractEvidence(paper, field) {
+  const patterns = {
+    question: /aim|objective|purpose|research question|this study|we investigate|we examine|旨在|目的在于|研究问题|探讨/i,
+    method: /method|approach|using|employ|experiment|survey|simulation|model|regression|interview|方法|采用|模型|实验|仿真|问卷/i,
+    sample: /sample|participants|respondents|patients|dataset|data from|\b\d{2,}\b|样本|受试者|参与者|数据来自|数据集/i,
+    conclusion: /conclusion|results show|findings|we found|demonstrate|indicate|conclude|结果表明|研究发现|结果显示|结论|表明/i,
+    limitation: /limitation|limited by|future research|future work|shortcoming|局限|限制|未来研究|不足/i
+  };
+  const sentence = abstractSentences(paper).find(item => patterns[field].test(item));
+  if (sentence) return sentence;
+  return paper.abstract ? '公开摘要未明确说明，请阅读原文核验。' : '未提供公开摘要，无法提取。';
+}
+
+function openComparison() {
+  if (state.comparePapers.length < 2) {
+    showToast('请先在论文卡片上选择至少 2 篇论文', true);
+    return;
+  }
+  const rows = [
+    ['question', '研究问题'], ['method', '研究方法'], ['sample', '样本 / 数据'],
+    ['conclusion', '主要结论'], ['limitation', '局限与未来研究']
+  ];
+  openModal(`<div class="modal-body comparison-view">
+    <p class="modal-eyebrow">EVIDENCE MATRIX · 文献对比矩阵</p>
+    <h2 id="modalTitle">并排比较 ${state.comparePapers.length} 篇论文</h2>
+    <p class="citation-intro">字段仅提取公开摘要中的原句；“未明确说明”不代表原文没有相关内容。</p>
+    <div class="comparison-wrap"><table class="comparison-table">
+      <thead><tr><th>对比维度</th>${state.comparePapers.map(paper => `<th>${escapeHTML(paper.title)}<small>${escapeHTML(paper.year || '年份未知')} · 被引 ${formatNumber(paper.citedBy)}</small><button type="button" data-modal-action="remove-compare" data-paper-key="${escapeHTML(paperKey(paper))}">移出对比</button></th>`).join('')}</tr></thead>
+      <tbody>${rows.map(([field, label]) => `<tr><th>${label}</th>${state.comparePapers.map(paper => `<td>${escapeHTML(findAbstractEvidence(paper, field))}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table></div>
+    <div class="modal-actions"><button class="card-button primary" type="button" data-modal-action="export-comparison">导出对比矩阵 CSV</button></div>
+  </div>`, true);
+}
+
+function exportComparison() {
+  const fields = [['question', '研究问题'], ['method', '研究方法'], ['sample', '样本 / 数据'], ['conclusion', '主要结论'], ['limitation', '局限与未来研究']];
+  const rows = [['维度', ...state.comparePapers.map(paper => paper.title)]];
+  fields.forEach(([field, label]) => rows.push([label, ...state.comparePapers.map(paper => findAbstractEvidence(paper, field))]));
+  const csv = '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
+  downloadText('PaperScope_文献对比矩阵.csv', csv, 'text/csv;charset=utf-8');
+  showToast('文献对比矩阵已导出');
+}
+
+async function openInsights() {
+  if (!state.query) return;
+  openModal(`<div class="modal-body"><p class="modal-eyebrow">RESEARCH LANDSCAPE · 研究图谱</p><h2 id="modalTitle">正在分析引用关系…</h2><p class="citation-intro">将读取当前检索条件下最多 50 篇论文及其 OpenAlex 引用元数据。</p></div>`, true);
+  try {
+    const response = await fetch(buildApiUrl(state.query, 1, 50, els.sortBy.value), { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error(`文献服务暂时不可用（${response.status}）`);
+    const data = await response.json();
+    state.analysisPapers = (data.results || []).map(normalizePaper);
+    renderInsights();
+  } catch (error) {
+    openModal(`<div class="modal-body"><h2 id="modalTitle">研究图谱暂时无法生成</h2><p class="citation-intro">${escapeHTML(error.message)}</p><div class="modal-actions"><button class="card-button primary" type="button" data-modal-action="retry-insights">重试</button></div></div>`, true);
+  }
+}
+
+function renderInsights() {
+  const papers = state.analysisPapers;
+  if (!papers.length) {
+    openModal('<div class="modal-body"><h2 id="modalTitle">没有可分析的论文</h2><p class="citation-intro">请调整检索条件后重试。</p></div>', true);
+    return;
+  }
+  const byId = new Map(papers.map(paper => [paper.id, paper]));
+  const edges = [];
+  papers.forEach(paper => (paper.referencedWorks || []).forEach(reference => {
+    if (byId.has(reference)) edges.push({ source: paper.id, target: reference });
+  }));
+  const degree = new Map(papers.map(paper => [paper.id, 0]));
+  edges.forEach(edge => {
+    degree.set(edge.source, (degree.get(edge.source) || 0) + 1);
+    degree.set(edge.target, (degree.get(edge.target) || 0) + 1);
+  });
+  const nodes = [...papers].sort((a, b) => ((degree.get(b.id) || 0) - (degree.get(a.id) || 0)) || b.citedBy - a.citedBy).slice(0, 20);
+  const nodeIds = new Set(nodes.map(paper => paper.id));
+  const positions = new Map();
+  nodes.forEach((paper, index) => {
+    const angle = -Math.PI / 2 + index * Math.PI * 2 / nodes.length;
+    positions.set(paper.id, { x: 450 + Math.cos(angle) * 340, y: 220 + Math.sin(angle) * 165 });
+  });
+  const visibleEdges = edges.filter(edge => nodeIds.has(edge.source) && nodeIds.has(edge.target));
+  const edgeSvg = visibleEdges.map(edge => {
+    const source = positions.get(edge.source);
+    const target = positions.get(edge.target);
+    return `<line x1="${source.x.toFixed(1)}" y1="${source.y.toFixed(1)}" x2="${target.x.toFixed(1)}" y2="${target.y.toFixed(1)}" marker-end="url(#citationArrow)"/>`;
+  }).join('');
+  const nodeSvg = nodes.map(paper => {
+    const point = positions.get(paper.id);
+    const radius = 6 + Math.min(10, Math.log10(paper.citedBy + 1) * 3);
+    const frontier = Number(paper.year) >= CURRENT_YEAR - 2;
+    return `<g class="network-node${frontier ? ' frontier' : ''}"><circle cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="${radius.toFixed(1)}"><title>${escapeHTML(`${paper.title} · ${paper.year} · 被引 ${paper.citedBy}`)}</title></circle><text x="${point.x.toFixed(1)}" y="${(point.y + radius + 13).toFixed(1)}" text-anchor="middle">${escapeHTML(paper.year || '未知')}</text></g>`;
+  }).join('');
+  const yearCounts = new Map();
+  papers.forEach(paper => {
+    if (paper.year) yearCounts.set(paper.year, (yearCounts.get(paper.year) || 0) + 1);
+  });
+  const years = [...yearCounts.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
+  const maxCount = Math.max(...years.map(([, count]) => count), 1);
+  const oldPapers = papers.filter(paper => Number(paper.year) <= CURRENT_YEAR - 2);
+  const classics = [...(oldPapers.length ? oldPapers : papers)].sort((a, b) => b.citedBy - a.citedBy).slice(0, 5);
+  const frontier = [...papers].filter(paper => Number(paper.year) >= CURRENT_YEAR - 2).sort((a, b) => b.date.localeCompare(a.date) || b.citedBy - a.citedBy).slice(0, 5);
+  const paperList = items => items.map(paper => `<li><button type="button" data-modal-action="analysis-detail" data-paper-id="${escapeHTML(paper.id)}"><strong>${escapeHTML(paper.title)}</strong><span>${escapeHTML(paper.year || '年份未知')} · 被引 ${formatNumber(paper.citedBy)}</span></button></li>`).join('');
+  openModal(`<div class="modal-body insights-view">
+    <p class="modal-eyebrow">RESEARCH LANDSCAPE · 研究图谱</p>
+    <h2 id="modalTitle">${escapeHTML(state.query.topic)}</h2>
+    <p class="citation-intro">分析当前检索的前 ${papers.length} 篇结果，发现 ${edges.length} 条样本内引用关系。节点大小表示被引次数，绿色节点为近三年前沿论文。</p>
+    <section class="insight-section"><div class="insight-heading"><h3>引用网络</h3><span>${visibleEdges.length} 条可见关系</span></div>
+      <div class="network-wrap"><svg class="citation-network" viewBox="0 0 900 440" role="img" aria-label="当前论文样本的引用网络"><defs><marker id="citationArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 7 3 0 6Z"/></marker></defs><g class="network-edges">${edgeSvg}</g>${nodeSvg}</svg></div>
+      ${edges.length ? '' : '<p class="insight-note">当前样本内没有直接引用关系，可扩大检索范围或按被引次数排序后重试。</p>'}
+    </section>
+    <div class="insight-grid">
+      <section class="insight-section"><div class="insight-heading"><h3>研究时间线</h3><span>按发表年份</span></div><div class="timeline-bars">${years.map(([year, count]) => `<div class="timeline-row"><span>${escapeHTML(year)}</span><div><i style="width:${(count / maxCount * 100).toFixed(1)}%"></i></div><strong>${count}</strong></div>`).join('')}</div></section>
+      <section class="insight-section"><div class="insight-heading"><h3>高被引经典</h3><span>样本内排序</span></div><ol class="insight-paper-list">${paperList(classics)}</ol></section>
+      <section class="insight-section"><div class="insight-heading"><h3>近三年前沿论文</h3><span>${CURRENT_YEAR - 2}—${CURRENT_YEAR}</span></div>${frontier.length ? `<ol class="insight-paper-list">${paperList(frontier)}</ol>` : '<p class="insight-note">当前样本没有近三年论文。</p>'}</section>
+    </div>
+    <p class="access-footnote">图谱只反映当前 OpenAlex 分析样本，不代表整个研究领域；被引次数会随数据库更新。</p>
+  </div>`, true);
+}
+
+function splitName(name) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 1 || /[\u3400-\u9fff]/.test(name)) return { given: '', family: name, original: name, cjk: true };
+  return { given: parts.slice(0, -1).join(' '), family: parts.at(-1), original: name, cjk: false };
+}
+
+function initials(given) {
+  return given.split(/\s+/).filter(Boolean).map(part => `${part.charAt(0).toUpperCase()}.`).join(' ');
+}
+
+function apaName(name) {
+  const person = splitName(name);
+  return person.cjk ? name : `${person.family}, ${initials(person.given)}`;
+}
+
+function apaAuthors(authors) {
+  if (!authors.length) return '';
+  if (authors.length === 1) return apaName(authors[0]);
+  if (authors.length === 2) return `${apaName(authors[0])} & ${apaName(authors[1])}`;
+  if (authors.length <= 20) return `${authors.slice(0, -1).map(apaName).join(', ')}, & ${apaName(authors.at(-1))}`;
+  return `${authors.slice(0, 19).map(apaName).join(', ')}, … ${apaName(authors.at(-1))}`;
+}
+
+function mlaAuthors(authors) {
+  if (!authors.length) return '';
+  if (authors.length > 2) return `${splitName(authors[0]).cjk ? authors[0] : `${splitName(authors[0]).family}, ${splitName(authors[0]).given}`}, et al`;
+  const formatted = authors.map((name, index) => {
+    const person = splitName(name);
+    if (person.cjk || index > 0) return name;
+    return `${person.family}, ${person.given}`;
+  });
+  return formatted.length === 2 ? `${formatted[0]}, and ${formatted[1]}` : formatted[0];
+}
+
+function gbName(name) {
+  const person = splitName(name);
+  if (person.cjk) return name;
+  const letters = person.given.split(/\s+/).filter(Boolean).map(part => part.charAt(0).toUpperCase()).join(' ');
+  return `${person.family.toUpperCase()} ${letters}`.trim();
+}
+
+function gbAuthors(authors) {
+  if (!authors.length) return '';
+  const shown = authors.slice(0, 3).map(gbName).join(', ');
+  return authors.length > 3 ? `${shown}, 等` : shown;
+}
+
+function bibtexName(name) {
+  const person = splitName(name);
+  return person.cjk ? `{${name}}` : `${person.family}, ${person.given}`;
+}
+
+function bibtexEscape(value = '') {
+  return String(value).replace(/([&%$#_])/g, '\\$1').replace(/[{}]/g, '');
+}
+
+function sourceDetails(paper, style) {
+  const { volume, issue, first_page: firstPage, last_page: lastPage } = paper.biblio;
+  const pages = firstPage ? `${firstPage}${lastPage && lastPage !== firstPage ? `–${lastPage}` : ''}` : '';
+  const volIssue = `${volume || ''}${issue ? `(${issue})` : ''}`;
+  if (style === 'apa') {
+    const journal = paper.source !== '来源信息未提供' ? paper.source : '';
+    return [journal, volIssue, pages].filter(Boolean).join(', ');
+  }
+  if (style === 'mla') {
+    return [paper.source !== '来源信息未提供' ? paper.source : '', volume ? `vol. ${volume}` : '', issue ? `no. ${issue}` : '', paper.year, pages ? `pp. ${pages}` : ''].filter(Boolean).join(', ');
+  }
+  return '';
+}
+
+function getCitation(paper, format) {
+  const year = paper.year || 'n.d.';
+  const doi = paper.doi ? `https://doi.org/${paper.doi}` : '';
+  if (format === 'apa') {
+    const authors = apaAuthors(paper.authors);
+    const details = sourceDetails(paper, 'apa');
+    return `${authors ? `${authors} ` : ''}(${year}). ${paper.title}.${details ? ` ${details}.` : ''}${doi ? ` ${doi}` : ''}`;
+  }
+  if (format === 'mla') {
+    const authors = mlaAuthors(paper.authors);
+    const details = sourceDetails(paper, 'mla');
+    return `${authors ? `${authors}. ` : ''}“${paper.title}.”${details ? ` ${details}.` : ''}${doi ? ` ${doi}.` : ''}`;
+  }
+  if (format === 'gbt') {
+    const docType = paper.type === 'proceedings-article' ? 'C' : paper.type === 'book' || paper.type === 'book-chapter' ? 'M' : paper.type === 'dissertation' ? 'D' : paper.type === 'preprint' ? 'EB/OL' : ['article', 'review'].includes(paper.type) ? 'J' : 'Z';
+    const authors = gbAuthors(paper.authors);
+    const { volume, issue, first_page: firstPage, last_page: lastPage } = paper.biblio;
+    const pages = firstPage ? `${firstPage}${lastPage && lastPage !== firstPage ? `-${lastPage}` : ''}` : '';
+    const publication = `${paper.year || ''}${volume ? `, ${volume}` : ''}${issue ? `(${issue})` : ''}`;
+    const details = `${publication}${pages ? `: ${pages}` : ''}`;
+    return `${authors ? `${authors}. ` : ''}${paper.title}[${docType}]. ${paper.source !== '来源信息未提供' ? `${paper.source}, ` : ''}${details}.${paper.doi ? ` DOI: ${paper.doi}.` : ''}`;
+  }
+  const firstAuthor = paper.authors.length ? splitName(paper.authors[0]).family.toLowerCase().replace(/[^a-z0-9]/g, '') : 'paper';
+  const titleWord = paper.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).find(word => word.length > 2) || 'work';
+  const key = `${firstAuthor || 'paper'}${paper.year || 'nd'}${titleWord}`;
+  const entryType = paper.type === 'proceedings-article' ? 'inproceedings' : paper.type === 'book' ? 'book' : paper.type === 'book-chapter' ? 'incollection' : paper.type === 'preprint' ? 'misc' : 'article';
+  const fields = [
+    ['author', paper.authors.map(bibtexName).join(' and ')],
+    ['title', `{${paper.title}}`],
+    [entryType === 'inproceedings' || entryType === 'incollection' ? 'booktitle' : 'journal', paper.source],
+    ['year', paper.year],
+    ['volume', paper.biblio.volume],
+    ['number', paper.biblio.issue],
+    ['pages', paper.biblio.first_page ? `${paper.biblio.first_page}${paper.biblio.last_page ? `--${paper.biblio.last_page}` : ''}` : ''],
+    ['doi', paper.doi],
+    ['url', paper.url]
+  ].filter(([, value]) => value && value !== '来源信息未提供');
+  return `@${entryType}{${key},\n${fields.map(([field, value]) => `  ${field} = {${bibtexEscape(value)}}`).join(',\n')}\n}`;
+}
+
+function openCitation(paper, format = state.activeCitationFormat) {
+  state.activePaper = paper;
+  state.activeCitationFormat = format;
+  const formats = [['apa', 'APA 7'], ['mla', 'MLA 9'], ['gbt', 'GB/T 7714'], ['bibtex', 'BibTeX']];
+  const citation = getCitation(paper, format);
+  openModal(`<div class="modal-body">
+    <p class="modal-eyebrow">CITATION GENERATOR · 引用生成</p>
+    <h2 id="modalTitle">完整文献引用</h2>
+    <p class="citation-intro">${escapeHTML(paper.title)}<br>选择所需格式，然后复制到论文或参考文献管理工具中。</p>
+    <div class="citation-tabs" role="tablist" aria-label="引用格式">
+      ${formats.map(([key, label]) => `<button class="citation-tab${key === format ? ' active' : ''}" type="button" role="tab" aria-selected="${key === format}" data-modal-action="format" data-format="${key}">${label}</button>`).join('')}
+    </div>
+    <div class="citation-text${format === 'bibtex' ? ' bibtex' : ''}" id="citationText">${escapeHTML(citation)}</div>
+    <div class="citation-bottom">
+      <span class="citation-note">引用依据公开元数据自动生成。<br>提交前请按目标期刊要求核对作者、卷期与页码。</span>
+      <button class="copy-button" type="button" data-modal-action="copy"><svg viewBox="0 0 16 16" fill="none"><rect x="5" y="5" width="8" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/><path d="M3 10V3h7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>复制引用</button>
+    </div>
+  </div>`);
+}
+
+function openGuide() {
+  openModal(`<div class="modal-body">
+    <p class="modal-eyebrow">QUICK GUIDE · 使用指南</p>
+    <h2 id="modalTitle">从研究问题到规范引用</h2>
+    <ol class="guide-list">
+      <li><span>1</span><div><strong>组合研究概念</strong><p>用逗号分隔多个概念（中文也可用空格），选择 AND 同时包含或 OR 任一包含；在 NOT 栏填写需要排除的概念。多概念检索匹配题名与摘要。</p></div></li>
+      <li><span>2</span><div><strong>补充你关心的观点</strong><p>可填写多个观点，用逗号分隔，例如「学术诚信，批判性思维」。系统会优先展示匹配这些观点的结果。</p></div></li>
+      <li><span>3</span><div><strong>设置时间、语言和文献类型</strong><p>「开放获取」可筛选出具有公开阅读渠道的论文；点击题名可查看完整公开摘要和 DOI 等元数据。</p></div></li>
+      <li><span>4</span><div><strong>阅读原文并生成引用</strong><p>点击「开放全文」前往优先推荐的真实来源；若页面受限，可在「备用来源」中选择开放知识库、PDF 或中国知网。点击「引用」可复制 APA 7、MLA 9、GB/T 7714 或 BibTeX。</p></div></li>
+      <li><span>5</span><div><strong>比较论文并查看研究图谱</strong><p>勾选论文上的「加入对比」可生成摘要证据矩阵；「研究图谱」展示当前分析样本的引用网络、年份分布、高被引经典与前沿论文。</p></div></li>
+      <li><span>6</span><div><strong>建立个人文献库</strong><p>收藏论文后可添加笔记并批量导出；「订阅」会保存当前检索条件，在网页打开时检查新论文。数据仅保存在当前浏览器。</p></div></li>
+    </ol>
+    <div class="guide-disclaimer">内容速览来自论文公开摘要的自动摘录，不是 AI 对原文的完整解读，也不能替代阅读原文。若数据库没有摘要，页面会明确标注。</div>
+  </div>`);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied = document.execCommand('copy');
+    textarea.remove();
+    if (!copied) throw new Error('copy failed');
+  }
+}
+
+function csvCell(value) {
+  let text = String(value ?? '');
+  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function exportResults() {
+  if (!state.papers.length) {
+    showToast('当前没有可导出的论文', true);
+    return;
+  }
+  const headers = ['题名', '作者', '年份', '来源', '类型', '语言', 'DOI', '首选阅读链接', '首选平台', '全部备用入口', '被引次数', '公开摘要', 'APA 7 引用', 'GB/T 7714 引用'];
+  const rows = state.papers.map(paper => [
+    paper.title, paper.authors.join('; '), paper.year, paper.source, typeNames[paper.type] || paper.type,
+    languageNames[paper.language] || paper.language, paper.doi, paper.url, paper.primarySource,
+    orderedAccessOptions(paper).map(option => option.url).join('; '), paper.citedBy, paper.abstract,
+    getCitation(paper, 'apa'), getCitation(paper, 'gbt')
+  ]);
+  const csv = '\ufeff' + [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `PaperScope_${state.query.topic.slice(0, 24).replace(/[\\/:*?"<>|]/g, '_')}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`已导出当前页 ${state.papers.length} 篇论文及引用`);
+}
+
+function downloadText(filename, text, type = 'text/plain;charset=utf-8') {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function persistLibrary() {
+  writeStoredArray(STORAGE_KEYS.library, state.library);
+  updateLibraryCount();
+}
+
+function updateSaveButtons() {
+  document.querySelectorAll('[data-action="save"]').forEach(button => {
+    const paper = findPaper(button.dataset.paperId);
+    if (!paper) return;
+    const saved = isPaperSaved(paper);
+    button.textContent = saved ? '已收藏' : '收藏';
+    button.classList.toggle('saved', saved);
+  });
+}
+
+function toggleLibrary(paper) {
+  const key = paperKey(paper);
+  if (isPaperSaved(paper)) {
+    state.library = state.library.filter(item => paperKey(item) !== key);
+    showToast('已从文献库移除');
+  } else {
+    state.library.unshift({ ...paper, note: '', savedAt: new Date().toISOString() });
+    showToast('已收藏到文献库');
+  }
+  persistLibrary();
+  updateSaveButtons();
+}
+
+function querySignature(query) {
+  return JSON.stringify([
+    query.topic, query.perspective, query.yearFrom, query.yearTo, query.language, query.type,
+    query.openAccess, query.expandTerms, query.conceptLogic || 'AND', query.excludeTopic || '', query.expandedTerms || []
+  ]);
+}
+
+function updateSubscribeButton() {
+  const subscribed = state.query && state.subscriptions.some(item => querySignature(item.query) === querySignature(state.query));
+  els.subscribeButton.querySelector('span').textContent = subscribed ? '已订阅' : '订阅';
+  els.subscribeButton.classList.toggle('active', Boolean(subscribed));
+}
+
+function persistSubscriptions() {
+  writeStoredArray(STORAGE_KEYS.subscriptions, state.subscriptions);
+  updateSubscribeButton();
+}
+
+async function subscribeCurrent() {
+  if (!state.query) return;
+  if (state.subscriptions.some(item => querySignature(item.query) === querySignature(state.query))) {
+    showToast('当前检索已经订阅');
+    return;
+  }
+  els.subscribeButton.disabled = true;
+  try {
+    const response = await fetch(buildApiUrl(state.query, 1, 1, 'publication_date:desc'), { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error(`文献服务暂时不可用（${response.status}）`);
+    const data = await response.json();
+    const lastSeenDate = data.results?.[0]?.publication_date || new Date().toISOString().slice(0, 10);
+    state.subscriptions.unshift({
+      id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+      query: { ...state.query, expandedTerms: [...(state.query.expandedTerms || [])] },
+      createdAt: new Date().toISOString(), lastSeenDate, lastCheck: null, newCount: 0, newPapers: []
+    });
+    persistSubscriptions();
+    showToast(`已订阅「${state.query.topic}」，打开网页时会检查更新`);
+  } catch (error) {
+    showToast(error.message || '订阅失败，请稍后重试', true);
+  } finally {
+    els.subscribeButton.disabled = false;
+  }
+}
+
+async function checkSubscriptions({ silent = false } = {}) {
+  if (!state.subscriptions.length || state.checkingSubscriptions) return;
+  state.checkingSubscriptions = true;
+  let added = 0;
+  for (const subscription of state.subscriptions) {
+    try {
+      const response = await fetch(buildApiUrl(subscription.query, 1, 12, 'publication_date:desc'), { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const papers = (data.results || []).map(normalizePaper);
+      const previousDate = subscription.lastSeenDate || '1970-01-01';
+      const fresh = papers.filter(paper => paper.date && paper.date > previousDate);
+      if (fresh.length) {
+        const combined = [...fresh, ...(subscription.newPapers || [])];
+        subscription.newPapers = [...new Map(combined.map(paper => [paperKey(paper), paper])).values()].slice(0, 20);
+        subscription.newCount = (subscription.newCount || 0) + fresh.length;
+        added += fresh.length;
+      }
+      const latestDate = papers.reduce((latest, paper) => paper.date > latest ? paper.date : latest, previousDate);
+      subscription.lastSeenDate = latestDate;
+      subscription.lastCheck = new Date().toISOString();
+      delete subscription.lastError;
+    } catch (error) {
+      subscription.lastError = error.message;
+    }
+  }
+  persistSubscriptions();
+  state.checkingSubscriptions = false;
+  if (!els.modalOverlay.hidden && document.querySelector('.library-view')) openLibrary();
+  if (added) showToast(`订阅检索发现 ${added} 篇新论文，请在文献库查看`);
+  else if (!silent) showToast('订阅检索已检查，暂无新论文');
+}
+
+function openLibrary() {
+  const entries = [...state.library].sort((a, b) => (b.savedAt || '').localeCompare(a.savedAt || ''));
+  const libraryHtml = entries.length ? entries.map(paper => `<article class="library-item">
+    <div class="library-item-main"><h3>${escapeHTML(paper.title)}</h3><p>${escapeHTML(authorPreview(paper.authors))}</p><span>${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</span></div>
+    <textarea class="library-note" data-note-key="${escapeHTML(paperKey(paper))}" placeholder="写下阅读笔记、可引用观点或待核验问题…" aria-label="${escapeHTML(paper.title)}的笔记">${escapeHTML(paper.note || '')}</textarea>
+    <div class="library-item-actions">
+      <button class="card-button" type="button" data-modal-action="save-note" data-paper-key="${escapeHTML(paperKey(paper))}">保存笔记</button>
+      <button class="card-button" type="button" data-modal-action="library-cite" data-paper-key="${escapeHTML(paperKey(paper))}">引用</button>
+      <button class="card-button" type="button" data-modal-action="library-sources" data-paper-key="${escapeHTML(paperKey(paper))}">来源</button>
+      <button class="card-button danger" type="button" data-modal-action="remove-library" data-paper-key="${escapeHTML(paperKey(paper))}">移除</button>
+    </div>
+  </article>`).join('') : '<div class="library-empty"><h3>文献库还是空的</h3><p>在检索结果中点击“收藏”，论文会按 DOI 或 OpenAlex ID 自动去重。</p></div>';
+  const subscriptionsHtml = state.subscriptions.length ? state.subscriptions.map(subscription => `<article class="subscription-item">
+    <div class="subscription-main"><strong>${escapeHTML(subscription.query.topic)}</strong><span>基准日期 ${escapeHTML(subscription.lastSeenDate || '未设置')} · ${subscription.lastCheck ? `检查于 ${escapeHTML(subscription.lastCheck.slice(0, 10))}` : '尚未检查更新'}</span>
+      ${subscription.lastError ? `<small class="subscription-error">上次检查失败：${escapeHTML(subscription.lastError)}</small>` : ''}
+      ${(subscription.newPapers || []).length ? `<ul class="new-paper-list">${subscription.newPapers.slice(0, 5).map(paper => `<li><button type="button" data-modal-action="subscription-detail" data-subscription-id="${escapeHTML(subscription.id)}" data-paper-key="${escapeHTML(paperKey(paper))}">${escapeHTML(paper.title)}<span>${escapeHTML(paper.date)}</span></button></li>`).join('')}</ul>` : ''}
+    </div>
+    <div class="subscription-actions">${subscription.newCount ? `<span class="new-count">${subscription.newCount} 篇新论文</span><button class="card-button" type="button" data-modal-action="read-subscription" data-subscription-id="${escapeHTML(subscription.id)}">标为已读</button>` : ''}<button class="card-button danger" type="button" data-modal-action="remove-subscription" data-subscription-id="${escapeHTML(subscription.id)}">取消订阅</button></div>
+  </article>`).join('') : '<p class="insight-note">在检索结果工具栏点击“订阅”，即可保存当前条件。</p>';
+  openModal(`<div class="modal-body library-view">
+    <p class="modal-eyebrow">MY RESEARCH · 个人研究空间</p>
+    <h2 id="modalTitle">文献库与检索提醒</h2>
+    <p class="citation-intro">论文、笔记和订阅仅保存在当前浏览器。提醒在网页打开或手动检查时更新，不是邮件或后台推送。</p>
+    <div class="library-toolbar"><span>${entries.length} 篇已收藏</span><div><button class="card-button" type="button" data-modal-action="export-library-csv">批量 CSV</button><button class="card-button" type="button" data-modal-action="export-library-bibtex">批量 BibTeX</button><button class="card-button" type="button" data-modal-action="export-library-gbt">批量 GB/T</button></div></div>
+    <div class="library-list">${libraryHtml}</div>
+    <section class="subscriptions"><div class="insight-heading"><h3>订阅与新论文</h3><button class="card-button" type="button" data-modal-action="check-subscriptions">立即检查</button></div>${subscriptionsHtml}</section>
+  </div>`, true);
+}
+
+function exportLibrary(format) {
+  if (!state.library.length) {
+    showToast('文献库中没有可导出的论文', true);
+    return;
+  }
+  if (format === 'bibtex') {
+    downloadText('PaperScope_文献库.bib', state.library.map(paper => getCitation(paper, 'bibtex')).join('\n\n'));
+  } else if (format === 'gbt') {
+    downloadText('PaperScope_GBT7714.txt', state.library.map((paper, index) => `${index + 1}. ${getCitation(paper, 'gbt')}`).join('\r\n'));
+  } else {
+    const headers = ['题名', '作者', '年份', '来源', 'DOI', '阅读链接', '笔记', 'APA 7', 'MLA 9', 'GB/T 7714', 'BibTeX'];
+    const rows = state.library.map(paper => [paper.title, paper.authors.join('; '), paper.year, paper.source, paper.doi, paper.url, paper.note || '', getCitation(paper, 'apa'), getCitation(paper, 'mla'), getCitation(paper, 'gbt'), getCitation(paper, 'bibtex')]);
+    const csv = '\ufeff' + [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n');
+    downloadText('PaperScope_文献库.csv', csv, 'text/csv;charset=utf-8');
+  }
+  showToast(`已导出文献库 ${state.library.length} 篇论文`);
+}
+
+els.form.addEventListener('submit', event => {
+  event.preventDefault();
+  performSearch(1);
+});
+
+els.topic.addEventListener('input', () => {
+  els.topic.classList.remove('invalid');
+  updateExpansionHint();
+});
+els.expandTerms.addEventListener('change', updateExpansionHint);
+els.conceptLogic.addEventListener('change', updateExpansionHint);
+els.excludeTopic.addEventListener('input', updateExpansionHint);
+
+els.sortBy.addEventListener('change', () => {
+  if (state.query) performSearch(1);
+});
+
+els.exportButton.addEventListener('click', exportResults);
+els.insightsButton.addEventListener('click', openInsights);
+els.compareButton.addEventListener('click', openComparison);
+els.subscribeButton.addEventListener('click', subscribeCurrent);
+els.libraryButton.addEventListener('click', openLibrary);
+
+document.querySelectorAll('[data-query]').forEach(button => {
+  button.addEventListener('click', () => {
+    els.topic.value = button.dataset.query;
+    els.perspective.value = button.dataset.perspective || '';
+    updateExpansionHint();
+    performSearch(1);
+  });
+});
+
+els.results.addEventListener('click', event => {
+  const button = event.target.closest('[data-action]');
+  if (!button) return;
+  const action = button.dataset.action;
+  if (['detail', 'cite', 'sources', 'save'].includes(action)) {
+    const paper = findPaper(button.dataset.paperId);
+    if (!paper) return;
+    if (action === 'detail') openDetail(paper);
+    else if (action === 'cite') openCitation(paper);
+    else if (action === 'save') toggleLibrary(paper);
+    else openSources(paper);
+  } else if (action === 'retry') {
+    performSearch(state.page);
+  } else if (action === 'relax') {
+    els.perspective.value = '';
+    els.language.value = '';
+    els.paperType.value = '';
+    els.openAccess.checked = false;
+    performSearch(1);
+  }
+});
+
+els.results.addEventListener('change', event => {
+  const input = event.target.closest('[data-compare-id]');
+  if (input) toggleCompare(input.dataset.compareId, input.checked);
+});
+
+els.pagination.addEventListener('click', event => {
+  const button = event.target.closest('[data-action="page"]');
+  if (!button || button.disabled) return;
+  performSearch(Number(button.dataset.page));
+  document.querySelector('.results-toolbar').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+els.guideButton.addEventListener('click', openGuide);
+els.modalClose.addEventListener('click', closeModal);
+els.modalOverlay.addEventListener('click', event => {
+  if (event.target === els.modalOverlay) closeModal();
+});
+
+els.modalContent.addEventListener('click', async event => {
+  const button = event.target.closest('[data-modal-action]');
+  if (!button) return;
+  const action = button.dataset.modalAction;
+  const libraryPaper = key => state.library.find(paper => paperKey(paper) === key);
+  switch (action) {
+    case 'cite':
+      if (state.activePaper) openCitation(state.activePaper);
+      break;
+    case 'sources':
+      if (state.activePaper) openSources(state.activePaper);
+      break;
+    case 'format':
+      if (state.activePaper) openCitation(state.activePaper, button.dataset.format);
+      break;
+    case 'copy':
+      try {
+        await copyText(document.getElementById('citationText').textContent);
+        showToast('引用已复制到剪贴板');
+        button.textContent = '已复制';
+        setTimeout(() => { if (button.isConnected) button.textContent = '复制引用'; }, 1600);
+      } catch {
+        showToast('复制失败，请手动选择引用文本复制', true);
+      }
+      break;
+    case 'remove-compare': {
+      const removed = state.comparePapers.find(paper => paperKey(paper) === button.dataset.paperKey);
+      state.comparePapers = state.comparePapers.filter(paper => paperKey(paper) !== button.dataset.paperKey);
+      updateCompareButton();
+      if (removed) {
+        const input = [...document.querySelectorAll('[data-compare-id]')].find(item => item.dataset.compareId === String(removed.id));
+        if (input) input.checked = false;
+      }
+      if (state.comparePapers.length >= 2) openComparison();
+      else closeModal();
+      break;
+    }
+    case 'export-comparison':
+      exportComparison();
+      break;
+    case 'retry-insights':
+      openInsights();
+      break;
+    case 'analysis-detail': {
+      const paper = state.analysisPapers.find(item => String(item.id) === button.dataset.paperId);
+      if (paper) openDetail(paper);
+      break;
+    }
+    case 'library-cite': {
+      const paper = libraryPaper(button.dataset.paperKey);
+      if (paper) openCitation(paper);
+      break;
+    }
+    case 'library-sources': {
+      const paper = libraryPaper(button.dataset.paperKey);
+      if (paper) openSources(paper);
+      break;
+    }
+    case 'save-note': {
+      const paper = libraryPaper(button.dataset.paperKey);
+      const textarea = [...document.querySelectorAll('[data-note-key]')].find(item => item.dataset.noteKey === button.dataset.paperKey);
+      if (paper && textarea) {
+        paper.note = textarea.value;
+        persistLibrary();
+        showToast('阅读笔记已保存');
+      }
+      break;
+    }
+    case 'remove-library':
+      state.library = state.library.filter(paper => paperKey(paper) !== button.dataset.paperKey);
+      persistLibrary();
+      updateSaveButtons();
+      openLibrary();
+      break;
+    case 'export-library-csv':
+      exportLibrary('csv');
+      break;
+    case 'export-library-bibtex':
+      exportLibrary('bibtex');
+      break;
+    case 'export-library-gbt':
+      exportLibrary('gbt');
+      break;
+    case 'check-subscriptions':
+      button.disabled = true;
+      await checkSubscriptions();
+      if (button.isConnected) button.disabled = false;
+      break;
+    case 'remove-subscription':
+      state.subscriptions = state.subscriptions.filter(item => item.id !== button.dataset.subscriptionId);
+      persistSubscriptions();
+      openLibrary();
+      break;
+    case 'read-subscription': {
+      const subscription = state.subscriptions.find(item => item.id === button.dataset.subscriptionId);
+      if (subscription) {
+        subscription.newCount = 0;
+        subscription.newPapers = [];
+        persistSubscriptions();
+        openLibrary();
+      }
+      break;
+    }
+    case 'subscription-detail': {
+      const subscription = state.subscriptions.find(item => item.id === button.dataset.subscriptionId);
+      const paper = subscription?.newPapers?.find(item => paperKey(item) === button.dataset.paperKey);
+      if (paper) openDetail(paper);
+      break;
+    }
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    if (!els.modalOverlay.hidden) closeModal();
+    els.topic.focus();
+    els.topic.select();
+  }
+  if (event.key === 'Escape' && !els.modalOverlay.hidden) closeModal();
+  if (event.key === 'Tab' && !els.modalOverlay.hidden) {
+    const focusable = [...els.modal.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(item => !item.disabled);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+});
+
+updateLibraryCount();
+updateExpansionHint();
+updateCompareButton();
+updateSubscribeButton();
+if (state.subscriptions.length) checkSubscriptions({ silent: true });

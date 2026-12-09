@@ -48,7 +48,7 @@ window.fetch = async input => {
   const sort = url.searchParams.get('sort');
   if (sort === 'cited_by_count:desc') filtered.sort((a, b) => b.cited_by_count - a.cited_by_count);
   if (sort === 'publication_date:desc') filtered.sort((a, b) => b.publication_date.localeCompare(a.publication_date));
-  const perPage = Number(url.searchParams.get('per-page') || 12);
+  const perPage = Number(url.searchParams.get('per_page') || 12);
   const page = Number(url.searchParams.get('page') || 1);
   const cursor = url.searchParams.get('cursor');
   const results = cursor ? filtered : filtered.slice((page - 1) * perPage, page * perPage);

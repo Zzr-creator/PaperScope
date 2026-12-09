@@ -77,12 +77,11 @@ svg { display: block; }
   letter-spacing: 1px;
 }
 .header-right { display: flex; align-items: center; gap: 20px; }
-.source-status { display: flex; align-items: center; gap: 7px; color: #687873; font-size: 12px; }
-.source-status i { width: 7px; height: 7px; border-radius: 50%; background: #52a477; box-shadow: 0 0 0 4px #eaf3ec; }
 .header-divider { width: 1px; height: 18px; background: var(--line); }
 .text-button { border: 0; background: none; display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 6px 0; }
 .text-button:hover { color: var(--green); }
 .text-button svg { width: 18px; height: 18px; }
+.openalex-button { color: var(--green); white-space: nowrap; }
 
 .page-shell { max-width: 1280px; margin: 0 auto; padding: 0 32px; }
 .hero { display: flex; justify-content: space-between; align-items: flex-end; padding: 43px 2px 29px; }
@@ -128,6 +127,7 @@ svg { display: block; }
 .input-wrap input:hover { border-color: #bdcac2; }
 .input-wrap input:focus { outline: none; border-color: var(--green); background: white; box-shadow: 0 0 0 3px rgba(28, 93, 83, .08); }
 .input-wrap input.invalid { border-color: #c85f48; box-shadow: 0 0 0 3px rgba(200, 95, 72, .08); }
+.input-wrap.key-input-wrap input { padding: 0 12px; }
 .input-wrap kbd { position: absolute; right: 11px; padding: 3px 6px; border: 1px solid #e0e5df; border-bottom-width: 2px; border-radius: 4px; background: white; color: #94a09b; font: 9px 'DM Sans', sans-serif; }
 .filter-row { display: grid; grid-template-columns: 1.3fr .85fr .85fr 1.25fr; gap: 16px; align-items: end; margin-top: 20px; }
 .filter-field { min-width: 0; }
@@ -436,7 +436,6 @@ svg { display: block; }
 .insight-paper-list strong { display: block; overflow: hidden; color: #4a6054; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .insight-paper-list span { display: block; margin-top: 4px; color: #919c96; font-size: 9px; }
 .library-toolbar { padding: 11px 0; border-top: 1px solid #e5eae3; border-bottom: 1px solid #e5eae3; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.library-toolbar > span { color: #718178; font-size: 11px; }
 .library-toolbar > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .library-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .library-item { padding: 15px; border: 1px solid #e1e7df; border-radius: 9px; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(220px, .8fr); gap: 12px 16px; }
@@ -444,6 +443,18 @@ svg { display: block; }
 .library-item-main p { margin: 0 0 5px; color: #7b8a82; font-size: 10px; }
 .library-item-main span { color: #98a29c; font-size: 9px; }
 .library-note { min-height: 85px; padding: 10px; border: 1px solid #dfe6de; border-radius: 7px; resize: vertical; color: #52675b; background: #fafbf9; font-size: 10px; line-height: 1.7; }
+.screening-controls { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+.screening-controls label { display: grid; gap: 4px; }
+.screening-filter, .screening-controls label { color: #52675b; font-size: 12px; }
+.screening-controls .screening-reason { flex: 1 1 180px; min-width: 0; }
+.screening-filter select, .screening-controls select, .screening-controls input {
+  min-height: 32px; min-width: 0; padding: 4px 8px; border: 1px solid #dfe6de;
+  border-radius: 7px; background: #fafbf9; color: var(--ink); font-size: 12px;
+}
+.screening-controls .card-button { min-height: 32px; }
+.screening-abstract { margin: 8px 0 0; color: #52675b; font-size: 12px; line-height: 1.7; }
+.screening-abstract summary { cursor: pointer; }
+.screening-abstract p { margin: 5px 0 0; color: var(--ink-soft); font-size: 12px; white-space: pre-line; overflow-wrap: anywhere; }
 .library-item-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .library-empty { padding: 35px 15px; text-align: center; color: #86938c; }
 .library-empty h3 { color: #52675b; font-size: 14px; }
@@ -486,7 +497,10 @@ svg { display: block; }
   .header-inner, .page-shell { padding-left: 14px; padding-right: 14px; }
   .brand-mark { width: 34px; height: 34px; }
   .brand-name { font-size: 17px; }
-  .brand-name span, .header-divider, .source-status { display: none; }
+  .brand-name span, .header-divider, .openalex-button span { display: none; }
+  .brand { gap: 7px; }
+  .header-right { gap: 8px; }
+  .header-right .text-button svg { display: none; }
   .text-button { font-size: 11px; }
   .hero { padding: 30px 2px 23px; }
   .hero h1 { font-size: 28px; }

@@ -18,7 +18,7 @@
         <span class="brand-name">PaperScope<span>论文查找器</span></span>
       </a>
       <div class="header-right">
-        <span class="source-status"><i></i> OpenAlex 开放数据</span>
+        <button class="text-button openalex-button" id="openAlexButton" type="button" aria-label="OpenAlex 设置">OpenAlex<span>设置</span></button>
         <span class="header-divider"></span>
         <button class="text-button" id="libraryButton" type="button">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4Z" stroke="currentColor" stroke-width="1.7"/><path d="M8 4v16M11 8h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -189,6 +189,7 @@
                 <option value="publication_date:desc">最新发表</option>
               </select>
             </label>
+            <button class="icon-text-button" id="shareButton" type="button" title="复制关键词、筛选和排序的链接">分享检索</button>
             <button class="icon-text-button" id="exportButton" type="button" title="导出当前页为 CSV">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 15v5h14v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
               导出

@@ -28,7 +28,7 @@ function createElement(id = '') {
     classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
     addEventListener(type, handler) { listeners.set(type, handler); },
     querySelector(selector) {
-      if (selector === 'span') {
+      if (selector === 'span' || (id === 'searchForm' && selector === '.search-button')) {
         if (!spans.has(selector)) spans.set(selector, createElement());
         return spans.get(selector);
       }
@@ -45,7 +45,7 @@ function createElement(id = '') {
   };
 }
 
-function loadApp() {
+function loadApp(session = new Map()) {
   const elements = new Map();
   const noteTextareas = [];
   const storage = new Map();
@@ -85,6 +85,12 @@ function loadApp() {
     Blob,
     document,
     localStorage,
+    location: new URL('https://example.org/PaperScope/'),
+    sessionStorage: {
+      getItem: key => session.get(key) ?? null,
+      setItem: (key, value) => session.set(key, value),
+      removeItem: key => session.delete(key)
+    },
     navigator: { clipboard: { writeText: async () => {} } },
     performance: { now: () => 0 },
     setTimeout: () => 1,
@@ -95,7 +101,7 @@ function loadApp() {
     state, els, MAX_BASIC_PAGE, MAX_BASIC_RESULTS, PAGE_SIZE, SUBSCRIPTION_PAGE_SIZE,
     buildSearchClause, buildApiUrl, getCitation, bibtexKey, renderPagination, performSearch,
     fetchSubscriptionWindow, subscribeCurrent, checkSubscriptions, openLibrary, openInsights,
-    closeModal, normalizePaper, paperKey
+    closeModal, normalizePaper, paperKey, restoreSharedSearch
   };`, context);
   return { app: context.__app, context, document, localStorage, noteTextareas };
 }
@@ -211,7 +217,7 @@ test('订阅重绘保留笔记草稿，存储失败回滚且成功后才清除�
   const key = app.paperKey(paper);
   const textarea = { dataset: { noteKey: key }, value: '尚未保存的草稿' };
   noteTextareas.push(textarea);
-  app.els.modalContent.listeners.get('input')({ target: { closest: () => textarea } });
+  app.els.modalContent.listeners.get('input')({ target: { closest: selector => selector === '[data-note-key]' ? textarea : null } });
   await app.checkSubscriptions({ silent: true });
   assert.match(app.els.modalContent.innerHTML, /尚未保存的草稿/);
   localStorage.fail = true;
@@ -243,10 +249,10 @@ test('订阅跨游标续读，未读完时不推进基准日期', async () => {
     const page = cursor === '*' ? 1 : Number(cursor.split('-')[1]);
     if (cursor === '*') subscription.query.topic = 'changed after first page';
     assert.equal(new URL(url).searchParams.get('page'), null);
-    assert.equal(new URL(url).searchParams.get('per-page'), '200');
+    assert.equal(new URL(url).searchParams.get('per_page'), '100');
     assert.equal(new URL(url).searchParams.get('sort'), 'publication_date:desc');
     if (page <= 5) {
-      const papers = Array.from({ length: 200 }, (_, index) => rawPaper(String(page * 1000 + index), `Paper ${page}-${index}`));
+      const papers = Array.from({ length: 100 }, (_, index) => rawPaper(String(page * 1000 + index), `Paper ${page}-${index}`));
       return response(papers, `cursor-${page + 1}`);
     }
     return response([rawPaper('older', 'Older paper', '2026-11-01')]);
@@ -255,13 +261,13 @@ test('订阅跨游标续读，未读完时不推进基准日期', async () => {
   assert.equal(subscription.lastSeenDate, '2026-12-01');
   assert.equal(subscription.pendingCursor, 'cursor-6');
   assert.equal(subscription.pendingLatestDate, '2026-12-08');
-  assert.equal(subscription.newCount, 1000);
+  assert.equal(subscription.newCount, 500);
   assert.deepEqual(requestedSearches, Array(5).fill('"fixture"'));
   subscription.query.topic = 'fixture';
   await app.checkSubscriptions({ silent: true });
   assert.equal(subscription.lastSeenDate, '2026-12-08');
   assert.equal(subscription.pendingCursor, undefined);
-  assert.equal(subscription.newCount, 1000);
+  assert.equal(subscription.newCount, 500);
   assert.deepEqual([...new Set(requestedSearches)], ['"fixture"']);
 });
 
@@ -275,7 +281,12 @@ test('同日延迟收录会提醒，跨页重复 DOI 只计一次', async () => 
   assert.equal(subscription.lastSeenDate, '2026-12-08');
   assert.equal(subscription.seenPaperKeys.length, 2);
   const delayed = rawPaper('302', 'Delayed', '2026-12-08', '10.test/delayed');
-  context.fetch = async () => response([known[0], delayed, known[1], delayed]);
+  const cursors = [];
+  context.fetch = async url => {
+    const cursor = new URL(url).searchParams.get('cursor');
+    cursors.push(cursor);
+    return cursor === '*' ? response([known[0], delayed], 'second') : response([known[1], delayed]);
+  };
   await app.checkSubscriptions({ silent: true });
   assert.equal(subscription.newCount, 1);
   assert.equal(subscription.newPapers.length, 1);
@@ -283,6 +294,7 @@ test('同日延迟收录会提醒，跨页重复 DOI 只计一次', async () => 
   await app.checkSubscriptions({ silent: true });
   assert.equal(subscription.newCount, 1);
   assert.equal(subscription.newPapers.length, 1);
+  assert.deepEqual(cursors, ['*', 'second', '*', 'second']);
 });
 
 test('旧图谱响应不能覆盖新查询，并固定每次请求的查询快照', async () => {
@@ -307,4 +319,119 @@ test('旧图谱响应不能覆盖新查询，并固定每次请求的查询快�
   assert.doesNotMatch(app.els.modalContent.innerHTML, /Old graph result/);
   assert.equal(new URL(urls[0]).searchParams.get('search'), '"old topic"');
   assert.equal(new URL(urls[1]).searchParams.get('search'), '"new topic"');
+});
+
+test('OpenAlex 日额度、短时限流和订阅鉴权失败各有明确提示', async () => {
+  const { app, context } = loadApp();
+  app.els.topic.value = 'psychotherapy';
+  context.fetch = async () => ({ ok: false, status: 429, json: async () => ({ reason: 'daily_budget' }) });
+  await app.performSearch();
+  assert.match(app.els.results.innerHTML, /匿名日额度已用完/);
+  await app.openInsights();
+  assert.match(app.els.modalContent.innerHTML, /匿名日额度已用完/);
+  context.fetch = async () => ({
+    ok: false, status: 429, headers: new Map([['Retry-After', '2']]),
+    json: async () => ({ reason: 'requests_per_second' })
+  });
+  await app.performSearch();
+  assert.match(app.els.results.innerHTML, /2 秒后重试/);
+  const subscription = { id: 'keyless', query: query(), lastSeenDate: '2026-12-07' };
+  app.state.subscriptions = [subscription];
+  context.fetch = async url => new URL(url).searchParams.get('cursor') === '*'
+    ? response([rawPaper('first', 'First page')], 'second')
+    : { ok: false, status: 401, json: async () => ({}) };
+  await app.checkSubscriptions();
+  assert.match(subscription.lastError, /需要个人密钥/);
+  assert.equal(subscription.lastSeenDate, '2026-12-07');
+  assert.match(app.els.toast.textContent, /1 项订阅检查失败/);
+});
+
+test('会话密钥可保存、传给三个 OpenAlex 入口并清除', async () => {
+  const session = new Map();
+  const { app, context, document, localStorage } = loadApp(session);
+  app.els.openAlexButton.listeners.get('click')();
+  document.getElementById('openAlexKey').value = ' test-key ';
+  app.els.modalContent.listeners.get('submit')({ target: { id: 'openAlexKeyForm' }, preventDefault() {} });
+  assert.equal([...session.values()][0], 'test-key');
+  assert.equal(loadApp(session).app.state.openAlexKey, 'test-key');
+  assert.equal(localStorage.getItem('paperscope.openalex-key'), null);
+  const requests = [];
+  context.fetch = async (url, options) => {
+    assert.equal(new URL(url).searchParams.has('api_key'), false);
+    requests.push(options.headers.Authorization);
+    return response([]);
+  };
+  app.els.topic.value = 'psychotherapy';
+  await app.performSearch();
+  await app.openInsights();
+  await app.fetchSubscriptionWindow(app.state.query, '');
+  assert.deepEqual(requests, Array(3).fill('Bearer test-key'));
+  await app.els.modalContent.listeners.get('click')({ target: { closest: () => modalButton('clear-openalex-key') } });
+  assert.equal(session.size, 0);
+  await app.performSearch();
+  assert.equal(requests.at(-1), undefined);
+});
+
+test('分享链接复现已执行的查询和排序，不携带密钥或遗留参数', async () => {
+  const { app, context } = loadApp(new Map([['paperscope.openalex-key', 'test-key']]));
+  context.location = new URL('https://example.org/PaperScope/?obsolete=1#old');
+  const requests = [];
+  context.fetch = async url => { requests.push(url); return response([]); };
+  app.els.topic.value = 'generative AI, psychotherapy';
+  app.els.perspective.value = '安全性';
+  app.els.yearFrom.value = '2020';
+  app.els.yearTo.value = '2025';
+  app.els.language.value = 'en';
+  app.els.paperType.value = 'review';
+  app.els.conceptLogic.value = 'OR';
+  app.els.excludeTopic.value = 'cancer';
+  app.els.openAccess.checked = true;
+  app.els.expandTerms.checked = true;
+  app.els.sortBy.value = 'publication_date:desc';
+  await app.performSearch();
+  app.els.topic.value = 'unsubmitted change';
+  let shared;
+  context.navigator.clipboard.writeText = async text => { shared = new URL(text); };
+  await app.els.shareButton.listeners.get('click')();
+  assert.equal(shared.pathname, '/PaperScope/');
+  assert.equal(shared.hash, '');
+  assert.equal(shared.searchParams.get('topic'), 'generative AI, psychotherapy');
+  assert.equal(shared.searchParams.get('perspective'), '安全性');
+  assert.equal(shared.searchParams.has('obsolete'), false);
+  assert.doesNotMatch(shared.href, /test-key|api_key/);
+  context.location = shared;
+  await app.restoreSharedSearch();
+  assert.equal(requests[0], requests[1]);
+});
+
+test('初筛兼容旧收藏，保存失败保留草稿，筛选与导出使用已保存决定', async () => {
+  const { app, context, localStorage } = loadApp();
+  const first = app.normalizePaper(rawPaper('1', 'First paper'));
+  const second = app.normalizePaper(rawPaper('2', 'Second paper'));
+  app.state.library = [first, second];
+  app.openLibrary();
+  assert.match(app.els.modalContent.innerHTML, /待筛（2）/);
+  const key = app.paperKey(first);
+  const input = app.els.modalContent.listeners.get('input');
+  for (const [field, value] of [['status', 'excluded'], ['reason', '  不符合研究对象  ']]) {
+    const target = { dataset: { screeningKey: key, screeningField: field }, value };
+    input({ target: { closest: selector => selector === '[data-screening-field]' ? target : null } });
+  }
+  const click = app.els.modalContent.listeners.get('click');
+  const event = action => ({ target: { closest: () => modalButton(action, key) } });
+  localStorage.fail = true;
+  await click(event('save-screening'));
+  assert.equal(app.state.library[0].screeningStatus, undefined);
+  assert.equal(app.state.screeningDrafts.get(key).status, 'excluded');
+  localStorage.fail = false;
+  await click(event('save-screening'));
+  assert.equal(JSON.parse(localStorage.getItem('paperscope.library.v1'))[0].screeningReason, '不符合研究对象');
+  app.els.modalContent.listeners.get('change')({ target: { id: 'screeningFilter', value: 'excluded' } });
+  assert.match(app.els.modalContent.innerHTML, /First paper/);
+  assert.doesNotMatch(app.els.modalContent.innerHTML, /Second paper/);
+  vm.runInContext('downloadText = (filename, text) => { globalThis.csv = text; };', context);
+  await click(event('export-library-csv'));
+  assert.match(context.csv, /"初筛状态","初筛理由"/);
+  assert.match(context.csv, /"排除","不符合研究对象"/);
+  assert.match(context.csv, /"待筛",""/);
 });

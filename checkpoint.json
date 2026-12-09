@@ -1,11 +1,15 @@
 {
   "project": "PaperScope 网页版论文查找器",
   "status": "completed",
-  "date": "2026-12-08",
+  "date": "2026-12-09",
   "files": [
     "index.html",
     "styles.css",
-    "app.js"
+    "app.js",
+    "README.md",
+    "tests/regression.test.mjs",
+    "tests/browser-fixture.html",
+    "tests/browser-fixture.js"
   ],
   "preview": "http://127.0.0.1:8000",
   "server": {
@@ -14,7 +18,7 @@
   },
   "completed": [
     "响应式中文学术检索界面",
-    "OpenAlex 实时论文检索与相关观点匹配排序",
+    "OpenAlex 实时论文检索与关注维度匹配排序",
     "年份、语言、文献类型和开放获取筛选",
     "公开摘要速览、论文详情和真实来源/PDF 链接",
     "APA 7、MLA 9、GB/T 7714、BibTeX 引用与复制",
@@ -24,7 +28,7 @@
     "出版商、知识库、PDF、DOI 与 OpenAlex 备用入口",
     "中国知网按当前论文题名和 TI 题名字段检索",
     "中英文主题词扩展与增强匹配排序",
-    "样本内引用网络、研究时间线、高被引经典与近三年前沿",
+    "样本内引用网络、研究时间线、样本内高被引与近三年发表论文",
     "基于公开摘要原句的文献对比矩阵与 CSV 导出",
     "本地文献库、DOI/OpenAlex 去重、阅读笔记与批量导出",
     "本地检索订阅、新论文提醒、标为已读与自动/手动检查",
@@ -33,7 +37,16 @@
     "中英文混合词组拆分及七组多概念组合稳定性回归",
     "AND/OR 概念关系、NOT 排除概念、多排除词 OR 组合及逻辑条件订阅",
     "空输入与超长概念边界回归及有效检索旧提示清除",
-    "不可解析知识库域名自动退出首选与 PDF 入口并明确标记"
+    "不可解析知识库域名自动退出首选与 PDF 入口并明确标记",
+    "中英文统一概念规范化、实际检索式展示与低结果恢复操作",
+    "对比矩阵保守证据提取、句子唯一归属、文献类型维度与完整摘要定位",
+    "图谱题名悬停、节点关系突出、论文详情入口与准确命名",
+    "首页主题查找优先、高级检索折叠及关注维度仅排序提示",
+    "笔记输入草稿跨订阅重绘保留、存储失败回滚且仅成功后提示",
+    "订阅游标分批读取、续读快照、同日重叠窗口、DOI/OpenAlex 去重与未读保留",
+    "无效 DOI 标准引用过滤、中文 BibTeX 稳定唯一键及图谱旧响应隔离",
+    "OpenAlex 普通分页前 10000 条限制、当前每页 12 篇时第 833 页边界",
+    "可执行 Node 定向回归、隔离浏览器固定数据页及 README 实现边界说明"
   ],
   "verified": [
     "OpenAlex 实时接口返回真实数据，组合筛选当前页为 12 篇",
@@ -64,7 +77,22 @@
     "连续高频回归中 OpenAlex 偶发 429，页面正确显示稍后重试；逻辑回归隔离 Edge 无运行时错误",
     "空主题和纯空格均零 API 请求并聚焦提示，1200 字符英文与 405 字符中文检索正常结束，旧错误提示及时清除",
     "RCEES 知识库域名实测 NXDOMAIN，对应论文自动改选经 NCBI 核验的 PubMed 记录，备用来源显示域名不可解析",
-    "隔离浏览器配置、测试脚本和截图已清理"
+    "隔离浏览器配置、测试脚本和截图已清理",
+    "三组固定检索题的中英文实际检索式、总数和前十条顺序完全一致，前十条相关性均为 10/10",
+    "对比矩阵固定样例的背景句未误归类、句子索引唯一，真实 UI 的证据定位与返回对比通过",
+    "图谱真实样本选中节点后显示 3 条引用、12 条被引关系并正确淡化无关连线，详情入口通过",
+    "首页仅保留一个主查找按钮，高级检索默认折叠，关注维度仅排序提示和 400px 首页布局通过",
+    "本地固定数据界面回归完成分页、被引排序、四种引用切换、复制反馈及两种低结果恢复操作",
+    "当前页 CSV 为 13 行 14 列，对比矩阵 CSV 为 8 行 4 列，二者均含 UTF-8 BOM；未识别与不适用字段导出为空",
+    "最新结果页、对比弹窗与图谱在 400px 下无页面级横向溢出，最终固定数据页无运行时错误",
+    "本轮实时补测再次遇到 OpenAlex 429；分页、排序和低结果恢复的通过结果来自明确隔离的固定数据，不冒充实时接口结果",
+    "最新源码评审的 8 个 Node 定向用例全部通过，最终 app.js 与固定数据脚本语法检查通过",
+    "隔离浏览器中下一页到第 2 页、上一页返回第 1 页及被引最多排序均通过",
+    "订阅立即检查后未保存笔记草稿保持原样，保存成功提示与刷新后持久化均通过",
+    "当前代码生成 20 个图谱节点和 19 条可见关系；400px 下页面与弹窗无横向溢出并已目视复核",
+    "隔离测试收藏与订阅均已清理，测试标签页和 8001 临时服务已关闭，未删除 Downloads 中任何文件",
+    "2026-12-09 OpenAlex 实时回归通过：下一页首篇变为 Introduction to Artificial Intelligence，上一页恢复 Artificial Intelligence in Service，被引最多排序 12 篇严格降序，零结果后恢复正常检索",
+    "APA 7、MLA 9、GB/T 7714 和 BibTeX 均已从系统剪贴板读取实际文本并与弹窗内容一致；实时测试页无控制台错误"
   ],
   "lastAccessRegression": {
     "status": "passed",
@@ -137,6 +165,144 @@
     "backupFlag": "域名不可解析",
     "appRuntimeErrors": 0
   },
+  "lastProductRegression": {
+    "status": "passed",
+    "date": "2026-12-09",
+    "fixedQueries": [
+      {
+        "topic": "大语言模型与高等教育",
+        "englishTopic": "large language model, higher education",
+        "actualQuery": "\"large language model\" AND \"higher education\"",
+        "chineseCount": 2493,
+        "englishCount": 2493,
+        "chineseSeconds": 1.3,
+        "englishSeconds": 1.2,
+        "top10Relevant": 10,
+        "top10OrderIdentical": true
+      },
+      {
+        "topic": "人工智能与心理治疗",
+        "englishTopic": "artificial intelligence, psychotherapy",
+        "actualQuery": "\"artificial intelligence\" AND \"psychotherapy\"",
+        "chineseCount": 937,
+        "englishCount": 937,
+        "chineseSeconds": 1.0,
+        "englishSeconds": 1.4,
+        "top10Relevant": 10,
+        "top10OrderIdentical": true
+      },
+      {
+        "topic": "城市热岛与绿色基础设施",
+        "englishTopic": "urban heat island, green infrastructure",
+        "actualQuery": "\"urban heat island\" AND \"green infrastructure\"",
+        "chineseCount": 1660,
+        "englishCount": 1660,
+        "chineseSeconds": 1.5,
+        "englishSeconds": 1.5,
+        "top10Relevant": 10,
+        "top10OrderIdentical": true
+      }
+    ],
+    "expandedChineseEnglishCount": 9115,
+    "comparison": {
+      "status": "passed",
+      "backgroundSentenceExcluded": true,
+      "uniqueSentenceOwnership": true,
+      "typeSpecificFields": true,
+      "emptyFieldsPreserved": true,
+      "abstractEvidenceNavigation": "passed"
+    },
+    "citationNetwork": {
+      "status": "passed",
+      "samplePapers": 50,
+      "sampleEdges": 143,
+      "visibleEdges": 61,
+      "selectedOutgoing": 3,
+      "selectedIncoming": 12,
+      "detailNavigation": "passed"
+    },
+    "homepage": {
+      "status": "passed",
+      "primarySearchButtons": 1,
+      "advancedSearchDefaultOpen": false,
+      "perspectiveSortOnlyHint": true,
+      "mobileWidth": 400
+    },
+    "isolatedFixtureUiRegression": {
+      "status": "passed",
+      "dataSource": "24 篇本地固定数据；复用当前 HTML、CSS 和 JavaScript，仅替换网络响应，不计为实时接口验证",
+      "nextPage": "passed",
+      "previousPage": "passed",
+      "citedSort": "passed",
+      "citationFormatSwitching": ["APA 7", "MLA 9", "GB/T 7714", "BibTeX"],
+      "copyFeedback": "passed",
+      "clipboardContent": "passed",
+      "clipboardVerifiedFormats": ["APA 7", "MLA 9", "GB/T 7714", "BibTeX"],
+      "clipboardVerification": "2026-12-09 通过系统剪贴板读取实际文本，与实时论文引用弹窗一致",
+      "useOrRecovery": "passed",
+      "relaxRecovery": "passed",
+      "currentPageCsv": { "rows": 13, "columns": 14, "utf8Bom": true },
+      "comparisonCsv": { "rows": 8, "columns": 4, "utf8Bom": true, "emptyFieldsPreserved": true },
+      "mobile400": {
+        "results": "passed",
+        "comparisonModal": "passed",
+        "networkModal": "passed",
+        "networkNodes": 20,
+        "networkEdges": 54
+      },
+      "appRuntimeErrors": 0,
+      "javascriptSyntax": "passed"
+    },
+    "liveApiFollowup": {
+      "status": "passed",
+      "date": "2026-12-09",
+      "topic": "artificial intelligence",
+      "total": 4255599,
+      "nextPage": { "status": "passed", "page": 2, "firstTitle": "Introduction to Artificial Intelligence" },
+      "previousPage": { "status": "passed", "page": 1, "firstTitle": "Artificial Intelligence in Service", "previousDisabled": true },
+      "citedSort": { "status": "passed", "firstTitle": "XGBoost: A Scalable Tree Boosting System", "citationsDescending": [79335, 68810, 67086, 58302, 51339, 48565, 45228, 44001, 43007, 42222, 41051, 39380] },
+      "zeroResults": { "status": "passed", "topic": "zzr-no-such-paper-9f3c7d2e-20261209", "count": 0 },
+      "zeroResultRecovery": { "status": "passed", "restoredCount": 4255599, "cards": 12 },
+      "consoleErrors": 0
+    }
+  },
+  "lastSourceReviewRegression": {
+    "status": "passed",
+    "date": "2026-12-09",
+    "offlineTests": {
+      "command": "node --test tests/regression.test.mjs",
+      "passed": 8,
+      "failed": 0,
+      "javascriptSyntax": "passed",
+      "coverage": ["查询与 API 参数一致", "DOI 引用过滤", "中文 BibTeX 唯一键", "第 833 页边界", "笔记草稿与失败回滚", "订阅游标续读", "同日延迟收录与去重", "图谱旧响应隔离"]
+    },
+    "isolatedBrowserFixture": {
+      "status": "passed",
+      "dataSource": "24 篇本地固定数据，复用当前 HTML、CSS 和 JavaScript，不计为实时接口验证",
+      "nextPage": "passed",
+      "previousPage": "passed",
+      "citedSort": "passed",
+      "noteDraftAfterSubscriptionRefresh": "passed",
+      "noteSaveFeedback": "passed",
+      "notePersistenceAfterReload": "passed",
+      "networkNodes": 20,
+      "visibleNetworkEdges": 19,
+      "mobileWidth": 400,
+      "pageHorizontalOverflow": false,
+      "appRuntimeErrors": 0,
+      "testDataCleaned": true
+    },
+    "liveApi": {
+      "status": "passed",
+      "date": "2026-12-09",
+      "nextPage": "passed",
+      "previousPage": "passed",
+      "citedSort": "passed",
+      "zeroResultRecovery": "passed",
+      "clipboardText": "passed for APA 7, MLA 9, GB/T 7714 and BibTeX",
+      "consoleErrors": 0
+    }
+  },
   "lastRegression": {
     "status": "passed",
     "topic": "urban heat island",
@@ -148,7 +314,10 @@
     "mobileWidth": 400
   },
   "boundaries": [
+    "关注维度只重排当前页最多 12 篇，不参与远端筛选，也不会把后续页面论文提前",
     "主题词扩展使用内置词典与文本匹配，不宣称为 embedding 或 AI 语义模型",
+    "普通分页仅开放 OpenAlex 前 10000 条；当前每页 12 篇时最多浏览第 833 页，即 9996 条",
+    "订阅每次最多读取 5 页、每页 200 篇，未读完保存游标续读；同日基准超过 1000 篇时不建立不完整订阅",
     "图谱仅分析当前检索的最多 50 篇样本，不代表整个研究领域",
     "对比矩阵只提取公开摘要原句，不补写摘要之外的事实",
     "收藏、笔记和订阅仅保存在当前浏览器；提醒不是邮件或后台推送",
@@ -156,5 +325,5 @@
     "DOI 核验只确认登记状态和登记题名，不保证站外可访问或全文权限；核验服务不可用时保留原入口"
   ],
   "remaining": [],
-  "note": "论文入口来自 OpenAlex 位置元数据，首选具体论文页并核验 DOI；外部检索默认使用中国知网，不使用代理。403 或人机验证不等于论文不存在，站外收录与全文权限以来源网站为准。"
+  "note": "论文入口来自 OpenAlex 位置元数据，首选具体论文页并核验 DOI；外部检索默认使用中国知网，不使用代理。403 或人机验证不等于论文不存在，站外收录与全文权限以来源网站为准。本轮源码评审修复已完成 8 个离线定向用例、隔离浏览器回归及 2026-12-09 实时 OpenAlex 补测；实时翻页、被引排序、零结果恢复和四种引用剪贴板文本均已通过。README 已补充关注维度、语义匹配、图谱、分页与订阅边界；远程 README 已核对，原始占位内容保留在完整说明中。未删除 Downloads 中的任何文件。"
 }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="PaperScope 论文查找器：按主题、观点、年份和语言检索真实论文，查看内容速览并生成规范引用。">
+  <meta name="description" content="PaperScope 论文查找器：按主题、关注维度、年份和语言检索真实论文，查看内容速览并生成规范引用。">
   <title>PaperScope · 论文查找器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231c5d53'/%3E%3Cpath d='M18 16h22a6 6 0 0 1 6 6v26H24a6 6 0 0 1-6-6V16Z' fill='%23fff'/%3E%3Cpath d='M25 25h14M25 32h14M25 39h9' stroke='%231c5d53' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -56,15 +56,24 @@
               <kbd>Ctrl K</kbd>
             </div>
           </div>
-          <div class="field perspective-field">
-            <label for="perspective">相关观点 <span class="optional">选填</span></label>
-            <div class="input-wrap">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4 12.74V19h8v-3.26A7 7 0 0 0 12 3Z" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 22h5M9 10.5l2 2 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <input id="perspective" name="perspective" type="text" placeholder="例如：批判性思维、学术诚信、学科差异" autocomplete="off">
-            </div>
-          </div>
+          <button class="search-button primary-search-button" type="submit">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <span>查找论文</span>
+          </button>
         </div>
 
+        <div class="field perspective-field focus-dimension">
+          <label for="perspective">关注维度 <span class="optional">选填 · 仅影响排序</span></label>
+          <div class="input-wrap">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4 12.74V19h8v-3.26A7 7 0 0 0 12 3Z" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 22h5M9 10.5l2 2 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <input id="perspective" name="perspective" type="text" placeholder="例如：批判性思维、学术诚信、学科差异" autocomplete="off">
+          </div>
+          <p class="field-hint">填写你关心的变量或应用场景，相关论文会优先展示，但不会减少检索结果。</p>
+        </div>
+
+        <details class="advanced-search">
+          <summary>高级检索 <span>布尔逻辑、主题词扩展与筛选</span></summary>
+          <div class="advanced-search-content">
         <div class="search-intelligence">
           <label class="toggle-label expansion-toggle" for="expandTerms">
             <input id="expandTerms" name="expandTerms" type="checkbox" role="switch">
@@ -140,11 +149,9 @@
               <span>仅看可免费阅读的论文</span>
             </label>
           </div>
-          <button class="search-button" type="submit">
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-            <span>查找论文</span>
-          </button>
         </div>
+          </div>
+        </details>
       </form>
       <div class="quick-searches">
         <span>试试这些</span>
@@ -162,7 +169,7 @@
             <p id="resultContext">全球开放文献，一站检索</p>
           </div>
           <div class="results-actions" id="resultsActions" hidden>
-            <button class="icon-text-button" id="insightsButton" type="button" title="查看引用网络、研究时间线、经典与前沿论文">
+            <button class="icon-text-button" id="insightsButton" type="button" title="查看引用网络、研究时间线、样本内高被引与近三年论文">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="6" cy="17" r="2.5" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="6" r="2.5" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="15" r="2.5" stroke="currentColor" stroke-width="1.5"/><path d="m7.5 14.8 3-6.5m3.3-.2 3.7 4.7M8.5 17h8" stroke="currentColor" stroke-width="1.5"/></svg>
               <span>研究图谱</span>
             </button>
@@ -225,8 +232,8 @@
           </div>
           <ol class="tips-list">
             <li><span>01</span><div><strong>先写核心主题</strong><p>使用具体概念，而不是完整句子，通常能找到更多相关研究。</p></div></li>
-            <li><span>02</span><div><strong>用观点缩小范围</strong><p>填入你关注的变量、立场或应用场景，结果会优先展示相关内容。</p></div></li>
-            <li><span>03</span><div><strong>组合筛选条件</strong><p>通过年份与语言控制范围，勾选开放获取可直接阅读全文。</p></div></li>
+            <li><span>02</span><div><strong>按关注维度排序</strong><p>填入你关注的变量、立场或应用场景，相关论文会优先展示，结果数量不变。</p></div></li>
+            <li><span>03</span><div><strong>展开高级检索</strong><p>按需组合布尔逻辑、年份、语言与开放获取条件。</p></div></li>
           </ol>
         </section>
 

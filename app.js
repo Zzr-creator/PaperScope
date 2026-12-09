@@ -6,8 +6,9 @@ const PAGE_SIZE = 12;
 const OPENALEX_BASIC_RESULT_LIMIT = 10000;
 const MAX_BASIC_PAGE = Math.floor(OPENALEX_BASIC_RESULT_LIMIT / PAGE_SIZE);
 const MAX_BASIC_RESULTS = MAX_BASIC_PAGE * PAGE_SIZE;
-const SUBSCRIPTION_PAGE_SIZE = 200;
+const SUBSCRIPTION_PAGE_SIZE = 100;
 const SUBSCRIPTION_MAX_PAGES_PER_CHECK = 5;
+const OPENALEX_KEY_STORAGE = 'paperscope.openalex-key';
 const CURRENT_YEAR = new Date().getFullYear();
 const languageNames = {
   zh: '中文', en: 'English', ja: '日本語', ko: '한국어', de: 'Deutsch',
@@ -22,6 +23,12 @@ const STORAGE_KEYS = {
   library: 'paperscope.library.v1',
   subscriptions: 'paperscope.subscriptions.v1'
 };
+const SEARCH_URL_FIELDS = {
+  topic: 'topic', perspective: 'perspective', yearFrom: 'yearFrom', yearTo: 'yearTo',
+  language: 'language', type: 'paperType', conceptLogic: 'conceptLogic', excludeTopic: 'excludeTopic'
+};
+const SEARCH_URL_FLAGS = ['openAccess', 'expandTerms'];
+const SCREENING_LABELS = { pending: '待筛', included: '纳入', excluded: '排除', uncertain: '待确认' };
 const TOPIC_EXPANSIONS = [
   { keys: ['artificial intelligence', '人工智能', 'ai'], terms: ['artificial intelligence', '人工智能', 'AI'] },
   { keys: ['psychotherapy', 'psychological intervention', 'psychological treatment', '心理治疗', '心理干预', '心理咨询'], terms: ['psychotherapy', 'psychological intervention', 'psychological treatment', 'psychological counseling', 'psychological counselling', '心理治疗', '心理干预', '心理咨询'] },
@@ -38,9 +45,11 @@ const TOPIC_EXPANSIONS = [
 ];
 
 const state = {
+  openAlexKey: readOpenAlexKey(),
   papers: [],
   query: null,
   page: 1,
+  sort: 'relevance',
   total: 0,
   elapsed: 0,
   loading: false,
@@ -55,6 +64,8 @@ const state = {
   library: readStoredArray(STORAGE_KEYS.library),
   subscriptions: readStoredArray(STORAGE_KEYS.subscriptions),
   libraryNoteDrafts: new Map(),
+  screeningDrafts: new Map(),
+  screeningFilter: 'all',
   insightsRequestId: 0,
   modalRevision: 0,
   checkingSubscriptions: false
@@ -80,6 +91,7 @@ const els = {
   activeFilters: document.getElementById('activeFilters'),
   sortBy: document.getElementById('sortBy'),
   exportButton: document.getElementById('exportButton'),
+  shareButton: document.getElementById('shareButton'),
   insightsButton: document.getElementById('insightsButton'),
   compareButton: document.getElementById('compareButton'),
   subscribeButton: document.getElementById('subscribeButton'),
@@ -87,6 +99,7 @@ const els = {
   libraryCount: document.getElementById('libraryCount'),
   pagination: document.getElementById('pagination'),
   guideButton: document.getElementById('guideButton'),
+  openAlexButton: document.getElementById('openAlexButton'),
   modalOverlay: document.getElementById('modalOverlay'),
   modal: document.getElementById('modal'),
   modalContent: document.getElementById('modalContent'),
@@ -130,6 +143,27 @@ function writeStoredArray(key, value) {
     showToast('浏览器存储空间不可用，请导出数据后重试', true);
     return false;
   }
+}
+
+function readOpenAlexKey() {
+  try {
+    return sessionStorage.getItem(OPENALEX_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setOpenAlexKey(key) {
+  try {
+    if (key) sessionStorage.setItem(OPENALEX_KEY_STORAGE, key);
+    else sessionStorage.removeItem(OPENALEX_KEY_STORAGE);
+  } catch {
+    showToast('浏览器无法更新会话存储。请检查浏览器设置后重试。', true);
+    return;
+  }
+  state.openAlexKey = key;
+  closeModal();
+  showToast(key ? 'OpenAlex 密钥已保存到当前会话' : 'OpenAlex 密钥已清除');
 }
 
 function showToast(message, isError = false) {
@@ -483,6 +517,36 @@ function readQuery() {
   };
 }
 
+function buildSearchLink(query, sort) {
+  const url = new URL(location.href);
+  url.search = '';
+  url.hash = '';
+  for (const field of Object.keys(SEARCH_URL_FIELDS)) {
+    if (query[field]) url.searchParams.set(field, query[field]);
+  }
+  for (const flag of SEARCH_URL_FLAGS) {
+    if (query[flag]) url.searchParams.set(flag, '1');
+  }
+  if (sort !== 'relevance') url.searchParams.set('sort', sort);
+  return url.href;
+}
+
+function restoreSharedSearch() {
+  const params = new URLSearchParams(location.search);
+  if (!params.get('topic')?.trim()) return;
+  for (const [field, element] of Object.entries(SEARCH_URL_FIELDS)) {
+    els[element].value = params.get(field) || (field === 'conceptLogic' ? 'AND' : '');
+  }
+  for (const flag of SEARCH_URL_FLAGS) {
+    els[flag].checked = params.get(flag) === '1';
+  }
+  if (['cited_by_count:desc', 'publication_date:desc'].includes(params.get('sort'))) {
+    els.sortBy.value = params.get('sort');
+  }
+  updateExpansionHint();
+  return performSearch(1);
+}
+
 function buildGroupClause(group) {
   const hasPhrase = group.some(term => term.trim().includes(' '));
   const searchTerms = group.filter(term => !(hasPhrase && /^[a-z0-9]{1,3}$/i.test(term)));
@@ -509,7 +573,7 @@ function buildApiUrl(query, page, perPage = PAGE_SIZE, sort = els.sortBy.value) 
   const { groupCount, search } = buildSearchClause(query);
   const params = new URLSearchParams({
     page: String(page),
-    'per-page': String(perPage)
+    per_page: String(perPage)
   });
   const filters = [];
   if (groupCount > 1 || query.excludeTopic) filters.push(`title_and_abstract.search:${search}`);
@@ -523,6 +587,36 @@ function buildApiUrl(query, page, perPage = PAGE_SIZE, sort = els.sortBy.value) 
   if (filters.length) params.set('filter', filters.join(','));
   if (sort && sort !== 'relevance') params.set('sort', sort);
   return `${API_BASE}?${params.toString()}`;
+}
+
+async function requestOpenAlex(url, { signal } = {}) {
+  const key = state.openAlexKey;
+  const headers = { Accept: 'application/json' };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const response = await fetch(url, { signal, headers });
+  if (response.ok) return response.json();
+
+  const body = await response.json().catch(() => null);
+  if (response.status === 429) {
+    if (body?.reason === 'daily_budget') {
+      throw new Error(key
+        ? 'OpenAlex 今日额度已用完。额度每天北京时间 08:00 重置。'
+        : '当前网络的 OpenAlex 匿名日额度已用完。可在 OpenAlex 设置中添加个人密钥，或等到北京时间 08:00 重置。');
+    }
+    const waitSeconds = Math.ceil(Number(response.headers?.get('Retry-After') || body?.retryAfter));
+    const retry = Number.isFinite(waitSeconds) && waitSeconds > 0 ? `${waitSeconds} 秒后` : '稍后';
+    throw new Error(`OpenAlex 暂时限制了请求速率，请${retry}重试。`);
+  }
+  if (response.status === 401) {
+    throw new Error(key ? 'OpenAlex 未接受当前密钥，请在 OpenAlex 设置中检查或更换密钥。'
+      : '此 OpenAlex 请求需要个人密钥，请先打开 OpenAlex 设置。');
+  }
+  if (response.status === 403 && (body?.code === 'key_not_activated' || body?.error === 'key_not_activated')) {
+    throw new Error('此 OpenAlex 密钥尚未激活，请通过 OpenAlex 邮件完成验证后重试。');
+  }
+  if (response.status === 403) throw new Error('OpenAlex 拒绝了此请求，请检查当前密钥或访问权限。');
+  if (response.status === 400) throw new Error('OpenAlex 无法解析检索条件，请检查关键词和筛选项。');
+  throw new Error(`OpenAlex 请求失败（HTTP ${response.status}），请稍后重试。`);
 }
 
 function textIncludesTerm(text, term) {
@@ -574,21 +668,13 @@ async function performSearch(page = 1) {
   state.requestController = new AbortController();
   state.query = query;
   state.page = page;
+  state.sort = els.sortBy.value;
   state.loading = true;
   renderLoading();
   const startedAt = performance.now();
 
   try {
-    const response = await fetch(buildApiUrl(query, page), {
-      signal: state.requestController.signal,
-      headers: { Accept: 'application/json' }
-    });
-    if (!response.ok) {
-      if (response.status === 429) throw new Error('检索请求较频繁，请稍等片刻后再试。');
-      if (response.status === 403) throw new Error('公开数据服务暂时拒绝了请求，请稍后重试。');
-      throw new Error(`文献服务暂时不可用（${response.status}），请稍后重试。`);
-    }
-    const data = await response.json();
+    const data = await requestOpenAlex(buildApiUrl(query, page, PAGE_SIZE, state.sort), { signal: state.requestController.signal });
     state.papers = rankByPerspective(
       (data.results || []).map(normalizePaper),
       query.perspective,
@@ -754,8 +840,11 @@ function renderError(message) {
   els.pagination.hidden = true;
   els.results.innerHTML = `<div class="state-panel">
     <div class="state-icon"><svg viewBox="0 0 28 28" fill="none"><path d="M14 4 25 23H3L14 4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 10v6M14 20h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></div>
-    <h3>这次没有连接成功</h3><p>${escapeHTML(message)}</p>
-    <button class="state-button" type="button" data-action="retry">重新检索</button>
+    <h3>检索未完成</h3><p>${escapeHTML(message)}</p>
+    <div class="recovery-actions">
+      <button class="state-button" type="button" data-action="retry">重新检索</button>
+      <button class="state-button secondary" type="button" data-action="openalex-settings">OpenAlex 设置</button>
+    </div>
   </div>`;
 }
 
@@ -1032,15 +1121,13 @@ async function openInsights() {
   openModal(`<div class="modal-body"><p class="modal-eyebrow">RESEARCH LANDSCAPE · 研究图谱</p><h2 id="modalTitle">正在分析引用关系…</h2><p class="citation-intro">将读取当前检索条件下最多 50 篇论文及其 OpenAlex 引用元数据。</p></div>`, true);
   const modalRevision = state.modalRevision;
   try {
-    const response = await fetch(buildApiUrl(query, 1, 50, sort), { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error(`文献服务暂时不可用（${response.status}）`);
-    const data = await response.json();
+    const data = await requestOpenAlex(buildApiUrl(query, 1, 50, sort));
     if (requestId !== state.insightsRequestId || modalRevision !== state.modalRevision || els.modalOverlay.hidden) return;
     state.analysisPapers = (data.results || []).map(normalizePaper);
     renderInsights(query);
   } catch (error) {
     if (requestId !== state.insightsRequestId || modalRevision !== state.modalRevision || els.modalOverlay.hidden) return;
-    openModal(`<div class="modal-body"><h2 id="modalTitle">研究图谱暂时无法生成</h2><p class="citation-intro">${escapeHTML(error.message)}</p><div class="modal-actions"><button class="card-button primary" type="button" data-modal-action="retry-insights">重试</button></div></div>`, true);
+    openModal(`<div class="modal-body"><h2 id="modalTitle">研究图谱暂时无法生成</h2><p class="citation-intro">${escapeHTML(error.message)}</p><div class="modal-actions"><button class="card-button primary" type="button" data-modal-action="retry-insights">重试</button><button class="card-button" type="button" data-modal-action="openalex-settings">OpenAlex 设置</button></div></div>`, true);
   }
 }
 
@@ -1305,10 +1392,27 @@ function openGuide() {
       <li><span>3</span><div><strong>设置时间、语言和文献类型</strong><p>「开放获取」可筛选出具有公开阅读渠道的论文；点击题名可查看完整公开摘要和 DOI 等元数据。</p></div></li>
       <li><span>4</span><div><strong>阅读原文并生成引用</strong><p>点击「开放全文」前往优先推荐的真实来源；若页面受限，可在「备用来源」中选择开放知识库、PDF 或中国知网。点击「引用」可复制 APA 7、MLA 9、GB/T 7714 或 BibTeX。</p></div></li>
       <li><span>5</span><div><strong>比较论文并查看研究图谱</strong><p>勾选论文上的「加入对比」可生成摘要证据矩阵；「研究图谱」最多分析当前检索的 50 篇样本，展示样本内引用网络、年份分布、高被引论文与近三年发表论文。</p></div></li>
-      <li><span>6</span><div><strong>建立个人文献库</strong><p>收藏论文后可添加笔记并批量导出；「订阅」会保存当前检索条件，在网页打开时检查新论文。数据仅保存在当前浏览器。</p></div></li>
+      <li><span>6</span><div><strong>建立个人文献库</strong><p>收藏论文后可记录初筛决定、理由和笔记，并批量导出。「订阅」会保存检索条件，在网页打开时检查新论文；跨页检查需要 OpenAlex 密钥。</p></div></li>
     </ol>
     <div class="guide-disclaimer">内容速览来自论文公开摘要的自动摘录，不是 AI 对原文的完整解读，也不能替代阅读原文。主题词扩展基于内置词典和文本匹配，不是语义向量模型。普通分页在每页 12 篇时最多浏览前 9,996 条，超出后请缩小检索范围。</div>
   </div>`);
+}
+
+function openAlexSettings() {
+  openModal(`<div class="modal-body">
+    <h2 id="modalTitle">OpenAlex 设置</h2>
+    <p class="citation-intro">匿名检索使用当前网络的共享额度。使用个人密钥可获得独立额度，并继续读取多页订阅。</p>
+    <form id="openAlexKeyForm" class="field">
+      <label for="openAlexKey">个人 API 密钥</label>
+      <div class="input-wrap key-input-wrap"><input id="openAlexKey" type="password" autocomplete="off" spellcheck="false" required></div>
+      <p class="field-hint">${state.openAlexKey ? '当前会话已保存密钥。输入新密钥可替换。' : '当前使用匿名额度。密钥仅保存在当前标签页会话中。'}</p>
+      <div class="modal-actions"><button class="card-button primary" type="submit">保存密钥</button>
+        ${state.openAlexKey ? '<button class="card-button" type="button" data-modal-action="clear-openalex-key">清除密钥</button>' : ''}
+        <a class="card-button" href="https://openalex.org/settings/api" target="_blank" rel="noopener noreferrer">获取个人密钥</a>
+      </div>
+    </form>
+  </div>`);
+  document.getElementById('openAlexKey')?.focus();
 }
 
 async function copyText(text) {
@@ -1376,6 +1480,13 @@ function persistLibrary() {
   return persisted;
 }
 
+function savedScreening(paper) {
+  return {
+    status: Object.hasOwn(SCREENING_LABELS, paper.screeningStatus) ? paper.screeningStatus : 'pending',
+    reason: paper.screeningReason || ''
+  };
+}
+
 function updateSaveButtons() {
   document.querySelectorAll('[data-action="save"]').forEach(button => {
     const paper = findPaper(button.dataset.paperId);
@@ -1395,7 +1506,10 @@ function toggleLibrary(paper) {
     state.library = [{ ...paper, note: '', savedAt: new Date().toISOString() }, ...state.library];
   }
   if (persistLibrary()) {
-    if (removing) state.libraryNoteDrafts.delete(paperKey(paper));
+    if (removing) {
+      state.libraryNoteDrafts.delete(paperKey(paper));
+      state.screeningDrafts.delete(paperKey(paper));
+    }
     showToast(removing ? '已从文献库移除' : '已收藏到文献库');
     updateSaveButtons();
   } else {
@@ -1448,17 +1562,16 @@ async function fetchSubscriptionWindow(query, sinceDate, { cursor = '*', latestD
   let complete = false;
   let pageCount = 0;
   while (nextCursor && pageCount < SUBSCRIPTION_MAX_PAGES_PER_CHECK) {
-    const response = await fetch(buildSubscriptionApiUrl(query, nextCursor), { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
+    const data = await requestOpenAlex(buildSubscriptionApiUrl(query, nextCursor));
     const batch = (data.results || []).map(normalizePaper);
     if (!newestDate) newestDate = batch.find(paper => paper.date)?.date || '';
     if (!boundary) boundary = newestDate;
     papers.push(...batch);
+    const allResultsRead = cursor === '*' && data.meta?.count === papers.length;
     pageCount += 1;
     nextCursor = data.meta?.next_cursor || '';
     const oldestDate = batch.at(-1)?.date || '';
-    if (!batch.length || batch.length < SUBSCRIPTION_PAGE_SIZE || !nextCursor || (boundary && (!oldestDate || oldestDate < boundary))) {
+    if (!batch.length || allResultsRead || !nextCursor || (boundary && (!oldestDate || oldestDate < boundary))) {
       complete = true;
       break;
     }
@@ -1476,7 +1589,7 @@ async function subscribeCurrent() {
   els.subscribeButton.disabled = true;
   try {
     const baseline = await fetchSubscriptionWindow(query, '');
-    if (!baseline.complete) throw new Error(`同日基准论文超过 ${SUBSCRIPTION_PAGE_SIZE * SUBSCRIPTION_MAX_PAGES_PER_CHECK} 篇，请稍后重试订阅`);
+    if (!baseline.complete) throw new Error(`读取 ${SUBSCRIPTION_PAGE_SIZE * SUBSCRIPTION_MAX_PAGES_PER_CHECK} 篇后仍未完成同日基准检查，请缩小检索范围后重试订阅。`);
     const lastSeenDate = baseline.newestDate || new Date().toISOString().slice(0, 10);
     const seenPaperKeys = [...new Set(baseline.papers.filter(paper => paper.date === lastSeenDate).map(paperKey))];
     const subscription = {
@@ -1498,6 +1611,7 @@ async function checkSubscriptions({ silent = false } = {}) {
   if (!state.subscriptions.length || state.checkingSubscriptions) return;
   state.checkingSubscriptions = true;
   let added = 0;
+  let failed = 0;
   for (const subscription of [...state.subscriptions]) {
     if (!state.subscriptions.includes(subscription)) continue;
     try {
@@ -1535,24 +1649,40 @@ async function checkSubscriptions({ silent = false } = {}) {
       delete subscription.lastError;
     } catch (error) {
       subscription.lastError = error.message;
+      failed += 1;
     }
   }
   const persisted = persistSubscriptions();
   state.checkingSubscriptions = false;
   if (!els.modalOverlay.hidden && document.querySelector('.library-view')) openLibrary();
   if (!persisted) return;
-  if (added) showToast(`订阅检索发现 ${added} 篇新论文，请在文献库查看`);
+  if (failed && !silent) showToast(`${failed} 项订阅检查失败${added ? `，已发现 ${added} 篇新论文` : ''}，详情见文献库。`, true);
+  else if (added) showToast(`订阅检索发现 ${added} 篇新论文，请在文献库查看`);
   else if (!silent) showToast('订阅检索已检查，暂无新论文');
 }
 
 function openLibrary() {
   const entries = [...state.library].sort((a, b) => (b.savedAt || '').localeCompare(a.savedAt || ''));
-  const libraryHtml = entries.length ? entries.map(paper => {
+  const counts = { pending: 0, included: 0, excluded: 0, uncertain: 0 };
+  for (const paper of entries) counts[savedScreening(paper).status] += 1;
+  const visibleEntries = entries.filter(paper =>
+    state.screeningFilter === 'all' || state.screeningFilter === savedScreening(paper).status);
+  const libraryHtml = visibleEntries.length ? visibleEntries.map(paper => {
     const key = paperKey(paper);
     const note = state.libraryNoteDrafts.has(key) ? state.libraryNoteDrafts.get(key) : paper.note || '';
+    const screening = state.screeningDrafts.get(key) || savedScreening(paper);
+    const options = Object.entries(SCREENING_LABELS).map(([value, label]) =>
+      `<option value="${value}" ${screening.status === value ? 'selected' : ''}>${label}</option>`).join('');
     return `<article class="library-item">
-    <div class="library-item-main"><h3>${escapeHTML(paper.title)}</h3><p>${escapeHTML(authorPreview(paper.authors))}</p><span>${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</span></div>
+    <div class="library-item-main"><h3>${escapeHTML(paper.title)}</h3><p>${escapeHTML(authorPreview(paper.authors))}</p><span>${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</span>
+      ${paper.abstract ? `<details class="screening-abstract"><summary>公开摘要</summary><p>${escapeHTML(paper.abstract)}</p></details>` : '<p class="screening-abstract">暂无公开摘要</p>'}
+    </div>
     <textarea class="library-note" data-note-key="${escapeHTML(key)}" placeholder="写下阅读笔记、可引用观点或待核验问题…" aria-label="${escapeHTML(paper.title)}的笔记">${escapeHTML(note)}</textarea>
+    <div class="screening-controls">
+      <label>初筛状态<select data-screening-key="${escapeHTML(key)}" data-screening-field="status">${options}</select></label>
+      <label class="screening-reason">理由<input data-screening-key="${escapeHTML(key)}" data-screening-field="reason" value="${escapeHTML(screening.reason)}" placeholder="例如：不符合研究对象"></label>
+      <button class="card-button" type="button" data-modal-action="save-screening" data-paper-key="${escapeHTML(key)}">保存初筛</button>
+    </div>
     <div class="library-item-actions">
       <button class="card-button" type="button" data-modal-action="save-note" data-paper-key="${escapeHTML(key)}">保存笔记</button>
       <button class="card-button" type="button" data-modal-action="library-cite" data-paper-key="${escapeHTML(key)}">引用</button>
@@ -1560,7 +1690,11 @@ function openLibrary() {
       <button class="card-button danger" type="button" data-modal-action="remove-library" data-paper-key="${escapeHTML(key)}">移除</button>
     </div>
   </article>`;
-  }).join('') : '<div class="library-empty"><h3>文献库还是空的</h3><p>在检索结果中点击“收藏”，论文会按 DOI 或 OpenAlex ID 自动去重。</p></div>';
+  }).join('') : (entries.length
+    ? '<div class="library-empty"><h3>此状态下没有论文</h3></div>'
+    : '<div class="library-empty"><h3>文献库还是空的</h3><p>在检索结果中点击“收藏”，论文会按 DOI 或 OpenAlex ID 自动去重。</p></div>');
+  const filterOptions = Object.entries({ all: '全部', ...SCREENING_LABELS }).map(([value, label]) =>
+    `<option value="${value}" ${state.screeningFilter === value ? 'selected' : ''}>${label}（${value === 'all' ? entries.length : counts[value]}）</option>`).join('');
   const subscriptionsHtml = state.subscriptions.length ? state.subscriptions.map(subscription => `<article class="subscription-item">
     <div class="subscription-main"><strong>${escapeHTML(subscription.query.topic)}</strong><span>基准日期 ${escapeHTML(subscription.lastSeenDate || '未设置')} · ${subscription.lastCheck ? `检查于 ${escapeHTML(subscription.lastCheck.slice(0, 10))}` : '尚未检查更新'}</span>
       ${subscription.lastError ? `<small class="subscription-error">上次检查失败：${escapeHTML(subscription.lastError)}</small>` : ''}
@@ -1572,7 +1706,7 @@ function openLibrary() {
     <p class="modal-eyebrow">MY RESEARCH · 个人研究空间</p>
     <h2 id="modalTitle">文献库与检索提醒</h2>
     <p class="citation-intro">论文、笔记和订阅仅保存在当前浏览器。提醒在网页打开或手动检查时更新，不是邮件或后台推送。</p>
-    <div class="library-toolbar"><span>${entries.length} 篇已收藏</span><div><button class="card-button" type="button" data-modal-action="export-library-csv">批量 CSV</button><button class="card-button" type="button" data-modal-action="export-library-bibtex">批量 BibTeX</button><button class="card-button" type="button" data-modal-action="export-library-gbt">批量 GB/T</button></div></div>
+    <div class="library-toolbar"><label class="screening-filter" for="screeningFilter">初筛筛选 <select id="screeningFilter">${filterOptions}</select></label><div><button class="card-button" type="button" data-modal-action="export-library-csv">初筛 CSV</button><button class="card-button" type="button" data-modal-action="export-library-bibtex">批量 BibTeX</button><button class="card-button" type="button" data-modal-action="export-library-gbt">批量 GB/T</button></div></div>
     <div class="library-list">${libraryHtml}</div>
     <section class="subscriptions"><div class="insight-heading"><h3>订阅与新论文</h3><button class="card-button" type="button" data-modal-action="check-subscriptions">立即检查</button></div>${subscriptionsHtml}</section>
   </div>`, true);
@@ -1588,8 +1722,13 @@ function exportLibrary(format) {
   } else if (format === 'gbt') {
     downloadText('PaperScope_GBT7714.txt', state.library.map((paper, index) => `${index + 1}. ${getCitation(paper, 'gbt')}`).join('\r\n'));
   } else {
-    const headers = ['题名', '作者', '年份', '来源', 'DOI', '阅读链接', '笔记', 'APA 7', 'MLA 9', 'GB/T 7714', 'BibTeX'];
-    const rows = state.library.map(paper => [paper.title, paper.authors.join('; '), paper.year, paper.source, paper.doi, paper.url, paper.note || '', getCitation(paper, 'apa'), getCitation(paper, 'mla'), getCitation(paper, 'gbt'), getCitation(paper, 'bibtex')]);
+    const headers = ['题名', '作者', '年份', '来源', 'DOI', '阅读链接', '笔记', 'APA 7', 'MLA 9', 'GB/T 7714', 'BibTeX', '初筛状态', '初筛理由'];
+    const rows = state.library.map(paper => {
+      const screening = savedScreening(paper);
+      return [paper.title, paper.authors.join('; '), paper.year, paper.source, paper.doi, paper.url, paper.note || '',
+        getCitation(paper, 'apa'), getCitation(paper, 'mla'), getCitation(paper, 'gbt'), getCitation(paper, 'bibtex'),
+        SCREENING_LABELS[screening.status], screening.reason];
+    });
     const csv = '\ufeff' + [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n');
     downloadText('PaperScope_文献库.csv', csv, 'text/csv;charset=utf-8');
   }
@@ -1614,6 +1753,22 @@ els.sortBy.addEventListener('change', () => {
 });
 
 els.exportButton.addEventListener('click', exportResults);
+els.shareButton.addEventListener('click', async () => {
+  if (!state.query || state.loading) return;
+  const url = buildSearchLink(state.query, state.sort);
+  try {
+    await copyText(url);
+    showToast('检索链接已复制');
+  } catch {
+    openModal(`<div class="modal-body field"><h2 id="modalTitle">分享检索</h2>
+      <label for="sharedSearchLink">复制此链接以复现关键词、筛选和排序</label>
+      <div class="input-wrap key-input-wrap"><input id="sharedSearchLink" value="${escapeHTML(url)}" readonly></div>
+    </div>`);
+    const input = document.getElementById('sharedSearchLink');
+    input.focus();
+    input.select();
+  }
+});
 els.insightsButton.addEventListener('click', openInsights);
 els.compareButton.addEventListener('click', openComparison);
 els.subscribeButton.addEventListener('click', subscribeCurrent);
@@ -1641,6 +1796,8 @@ els.results.addEventListener('click', event => {
     else openSources(paper);
   } else if (action === 'retry') {
     performSearch(state.page);
+  } else if (action === 'openalex-settings') {
+    openAlexSettings();
   } else if (action === 'use-or') {
     els.conceptLogic.value = 'OR';
     updateExpansionHint();
@@ -1670,6 +1827,7 @@ els.pagination.addEventListener('click', event => {
 });
 
 els.guideButton.addEventListener('click', openGuide);
+els.openAlexButton.addEventListener('click', openAlexSettings);
 els.modalClose.addEventListener('click', closeModal);
 els.modalOverlay.addEventListener('click', event => {
   if (event.target === els.modalOverlay) closeModal();
@@ -1678,6 +1836,32 @@ els.modalOverlay.addEventListener('click', event => {
 els.modalContent.addEventListener('input', event => {
   const textarea = event.target.closest('[data-note-key]');
   if (textarea) state.libraryNoteDrafts.set(textarea.dataset.noteKey, textarea.value);
+  const field = event.target.closest('[data-screening-field]');
+  if (!field) return;
+  const { screeningKey, screeningField } = field.dataset;
+  const paper = state.library.find(item => paperKey(item) === screeningKey);
+  if (paper) {
+    const draft = state.screeningDrafts.get(screeningKey) || savedScreening(paper);
+    state.screeningDrafts.set(screeningKey, { ...draft, [screeningField]: field.value });
+  }
+});
+
+els.modalContent.addEventListener('change', event => {
+  if (event.target.id !== 'screeningFilter') return;
+  state.screeningFilter = event.target.value;
+  openLibrary();
+  document.getElementById('screeningFilter')?.focus();
+});
+
+els.modalContent.addEventListener('submit', event => {
+  if (event.target.id !== 'openAlexKeyForm') return;
+  event.preventDefault();
+  const key = document.getElementById('openAlexKey').value.trim();
+  if (!key) {
+    showToast('请输入 OpenAlex 密钥', true);
+    return;
+  }
+  setOpenAlexKey(key);
 });
 
 els.modalContent.addEventListener('click', async event => {
@@ -1686,6 +1870,12 @@ els.modalContent.addEventListener('click', async event => {
   const action = button.dataset.modalAction;
   const libraryPaper = key => state.library.find(paper => paperKey(paper) === key);
   switch (action) {
+    case 'openalex-settings':
+      openAlexSettings();
+      break;
+    case 'clear-openalex-key':
+      setOpenAlexKey('');
+      break;
     case 'cite':
       if (state.activePaper) openCitation(state.activePaper);
       break;
@@ -1771,12 +1961,31 @@ els.modalContent.addEventListener('click', async event => {
       }
       break;
     }
+    case 'save-screening': {
+      const key = button.dataset.paperKey;
+      const draft = state.screeningDrafts.get(key);
+      if (!draft) break;
+      const previousLibrary = state.library;
+      state.library = state.library.map(paper => paperKey(paper) === key
+        ? { ...paper, screeningStatus: draft.status, screeningReason: draft.reason.trim() }
+        : paper);
+      if (persistLibrary()) {
+        state.screeningDrafts.delete(key);
+        openLibrary();
+        document.getElementById('screeningFilter')?.focus();
+        showToast('初筛决定已保存');
+      } else {
+        state.library = previousLibrary;
+      }
+      break;
+    }
     case 'remove-library': {
       const key = button.dataset.paperKey;
       const previousLibrary = state.library;
       state.library = state.library.filter(paper => paperKey(paper) !== key);
       if (persistLibrary()) {
         state.libraryNoteDrafts.delete(key);
+        state.screeningDrafts.delete(key);
         updateSaveButtons();
         openLibrary();
       } else {
@@ -1857,4 +2066,5 @@ updateLibraryCount();
 updateExpansionHint();
 updateCompareButton();
 updateSubscribeButton();
+restoreSharedSearch();
 if (state.subscriptions.length) checkSubscriptions({ silent: true });

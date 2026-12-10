@@ -225,7 +225,7 @@ function draftWritingTargets(body, claim = '') {
 }
 
 function analyzePaperWriting(item, targets) {
-  const { paper, assessment } = item;
+  const { paper } = item;
   const abstract = paper.abstract || '';
   const abstractSentences = writingSentences(abstract);
   const findings = abstractSentences.filter(sentence => !EVIDENCE_PATTERNS.question.test(sentence)
@@ -253,6 +253,9 @@ function analyzePaperWriting(item, targets) {
   }).filter(match => match.score > 0 && (match.target.selected || match.facets.length || match.overlap.length >= 2 || match.replacement));
   candidates.sort((a, b) => b.score - a.score);
   const match = candidates[0];
+  const assessment = item.assessment || (match && abstract
+    ? assessClaimEvidence(match.target.text, { ...item, excerpts: item.excerpts || [] }) : null);
+  const relation = ['support', 'counter'].includes(assessment?.relation) ? assessment.relation : '';
   const evidenceScore = sentence => {
     const terms = writingKeywords(sentence);
     return (match?.overlap.filter(term => terms.has(term)).length || 0)
@@ -260,7 +263,7 @@ function analyzePaperWriting(item, targets) {
   };
   const rankedFindings = findings.map(sentence => ({ sentence, score: evidenceScore(sentence) }))
     .sort((a, b) => b.score - a.score);
-  const quote = rankedFindings[0]?.sentence || assessment?.snippet || '';
+  const quote = relation ? assessment.snippet : rankedFindings[0]?.sentence || assessment?.snippet || '';
   const matchedFindings = rankedFindings.filter(finding => finding.score > 0).map(finding => finding.sentence);
   const labels = match?.facets.map(facet => facet.label) || [];
   const basis = labels.length ? labels.join('、') : match?.overlap.slice(0, 4).join('、');
@@ -271,11 +274,11 @@ function analyzePaperWriting(item, targets) {
   const dates = methodText.match(WRITING_FOLLOWUP)?.[0] || '';
   const scope = [evidenceMaterialType(paper), studyIndicators(paper), dates ? `摘要中的时长线索：${dates}` : '',
     comparators.length ? `摘要中的对照线索：${comparators.join('、')}` : ''].filter(Boolean).join(' · ');
-  const suggestion = (priority, action, advice) => ({ target: match?.target, relevance, priority, action, advice, quote, scope });
+  const suggestion = (priority, action, advice) => ({ target: match?.target, relevance, priority, action, advice, quote, scope, relation });
 
   if (!abstract) return suggestion(0, '先查原文', '查看全文的方法和结果后，再决定它适合支持哪条论点。');
   if (!match) return suggestion(0, '补充背景', '可作为延伸阅读。若要写进正文，先指出它与你的问题共享的研究对象或指标。');
-  if (assessment?.relation === 'counter') return suggestion(5, '加入反方证据', '在原句后呈现方向相反的结果，再比较两边的样本、测量指标与研究条件，解释结论适用的范围。');
+  if (relation === 'counter') return suggestion(5, '加入反方证据', '在原句后呈现方向相反的结果，再比较两边的样本、测量指标与研究条件，解释结论适用的范围。');
   if (match.replacement) {
     const followUp = comparators.includes('治疗师实施的心理治疗') ? '再核对直接比较的终点、随访及安全结果。'
       : '另起一句说明，独立替代能力需要与专业治疗直接比较，并考察更长随访。';
@@ -285,7 +288,7 @@ function analyzePaperWriting(item, targets) {
     return suggestion(5, '收窄因果或长期结论', '将原句改为「在该样本及观测时间内，研究报告了相关性」。核对哪些变量被随机分配，哪些是参与者自行选择的，再决定可以写到哪一步。');
   }
   if (WRITING_ABSOLUTE.test(original) && matchedFindings.length) return suggestion(4, '限定结论的适用范围', '把绝对判断改为与当前证据范围一致的陈述，并补上研究对象、比较条件及观察时长。');
-  if (assessment?.relation === 'support') return suggestion(4, '补强现有论点', '在对应句后用一句话交代研究对象、比较条件和结果指标，再引用这篇论文。原结论的措辞应覆盖相同的条件。');
+  if (relation === 'support') return suggestion(4, '补强现有论点', '在对应句后用一句话交代研究对象、比较条件和结果指标，再引用这篇论文。原结论的措辞应覆盖相同的条件。');
   if (matchedFindings.length && /\b(?:qualitative|interview\w*|grounded theory|simulation|simulated|vignettes?)\b|访谈|质性|情境模拟/i.test(methodText + ' ' + paper.title)) {
     return suggestion(3, '补充机制或案例', '在原文后举一个研究实际观察到的案例，说明它可能如何发生。涉及发生率、疗效或普遍性的判断需另找对应设计的研究。');
   }

@@ -1232,6 +1232,20 @@ function draftDomainConceptPair(text, heading = text) {
   return scope && draftMatchesGroup(text, scope) ? [...pair, scope] : pair;
 }
 
+function draftEnglishClaimGroups(heading) {
+  const clauses = /^(.{5,105}?)\s+(?:(?:can|may|might|could)\s+)?(?:increas\w*|reduc\w*|chang\w*|affect\w*|alter\w*|improv\w*|influenc\w*|predict\w*|caus\w*)\s+(.{5,145})$/i.exec(heading);
+  if (!clauses || /\p{Script=Han}/u.test(heading)) return null;
+  const words = clause => (clause.toLowerCase().match(/[a-z]{3,}/g) || []).filter(word => !DRAFT_STOP_WORDS.has(word));
+  const subject = words(clauses[1]);
+  const outcome = words(clauses[2]);
+  if (!subject.length || subject.length > 5 || !outcome.length) return null;
+  const plural = word => word.length >= 5 && /s$/.test(word) && !/(?:ss|us|is|ics)$/.test(word) ? `${word.slice(0, -1)}*` : word;
+  const subjectTerms = [subject.join(' '), ...subject.slice(0, -1).map((word, index) => `${word} ${plural(subject[index + 1])}`),
+    ...(subject.length <= 2 ? subject.map(plural) : [])];
+  const outcomeTerms = [...outcome.slice(0, -1).map((word, index) => `${word} ${plural(outcome[index + 1])}`), ...outcome.map(plural)];
+  return [[...new Set(subjectTerms)], [...new Set(outcomeTerms)]];
+}
+
 function draftSearchPlan(text, topics, focusText) {
   const focusTerms = getTopicSegments(focusText).map(term => term.normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{N} -]/gu, '').trim()).filter(term => term.length > 1 && term.length <= 42).slice(0, 2);
@@ -1241,9 +1255,10 @@ function draftSearchPlan(text, topics, focusText) {
   const concepts = DRAFT_CONCEPT_GROUPS.filter(group => draftMatchesGroup(text, group))
     .sort((a, b) => Number(draftMatchesGroup(heading, b)) - Number(draftMatchesGroup(heading, a)));
   const domainPair = mentalHealth ? null : draftDomainConceptPair(text, heading);
+  const claimGroups = !mentalHealth && !domainPair && concepts.length < 2 ? draftEnglishClaimGroups(heading) : null;
   const groups = mentalHealth
     ? [DRAFT_MENTAL_HEALTH_TERMS, DRAFT_AI_TERMS]
-    : domainPair || (concepts.length >= 2 ? concepts.slice(0, 2) : [topics.slice(0, 1), topics.slice(1)].filter(group => group.length));
+    : domainPair || claimGroups || (concepts.length >= 2 ? concepts.slice(0, 2) : [topics.slice(0, 1), topics.slice(1)].filter(group => group.length));
   const generative = mentalHealth && /generative\s+ai|large language models?|\bllms?\b|生成式|大语言模型/i.test(text);
   const workTypes = DRAFT_SOCIAL_PAIRS.some(pair => pair[0] === domainPair?.[0]) ? [...DRAFT_WORK_TYPES, 'book'] : DRAFT_WORK_TYPES;
   const focuses = mentalHealth ? DRAFT_MENTAL_HEALTH_FOCUSES.filter(item => item.cue.test(text)) : [];
@@ -1263,7 +1278,7 @@ function draftSearchPlan(text, topics, focusText) {
     const params = new URLSearchParams({ per_page: String(perPage), filter: filters.join(',') });
     return { label, search, url: `${API_BASE}?${params}` };
   };
-  const queries = [makeQuery('核心主题', groups.map(group => queryTerms(group, domainPair ? 5 : 3, true)), 30)];
+  const queries = [makeQuery('核心主题', groups.map(group => queryTerms(group, domainPair || claimGroups ? 5 : 3, true)), 30)];
   if (!mentalHealth && (domainPair || concepts.length >= 2) && usesChinese) {
     const translated = makeQuery('英文主题词补查', groups.map(group => queryTerms(group, domainPair ? 5 : 3, false)), 24);
     if (translated.url !== queries[0].url) queries.push(translated);
@@ -1272,9 +1287,9 @@ function draftSearchPlan(text, topics, focusText) {
     const core = groups.map(group => queryTerms(group, 2, true));
     queries.push(makeQuery(focus.label, [...core, queryTerms(focus.terms, 2, false)], 18));
   });
-  const allowRelated = !mentalHealth && (Boolean(domainPair) || concepts.length >= 2);
+  const allowRelated = !mentalHealth && (Boolean(domainPair || claimGroups) || concepts.length >= 2);
   const relatedQuery = allowRelated ? makeQuery('结果较少时补查', [queryTerms(groups[0], 3, true)], 18) : null;
-  return { groups, focuses: selectedFocuses, queries, generative, allowRelated, relatedQuery, workTypes, domainSpecific: Boolean(domainPair) };
+  return { groups, focuses: selectedFocuses, queries, generative, allowRelated, relatedQuery, workTypes, domainSpecific: Boolean(domainPair || claimGroups) };
 }
 
 function draftExcerpts(paper, terms) {

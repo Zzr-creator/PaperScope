@@ -730,7 +730,7 @@ test('写作提纲按论点保留摘录及限制，去重参考文献和待核 D
 
 const draftReplacement = 'Generative AI chatbots can never replace professional psychotherapy.';
 const trialResult = 'Results: Chatbot users showed significantly greater reductions in symptoms of MDD (score: 6.13 versus 2.63) at follow-up.';
-const trialAbstract = `Methods: In a randomized trial, 210 adults received a 4-week chatbot intervention or were assigned to a waitlist. ${trialResult} Conclusions: The findings support further evaluation.`;
+const trialAbstract = `Methods: We conducted a randomized trial of 210 adults. Participants were randomly assigned to a 4-week chatbot intervention or a waitlist. Participants were stratified using screening results: 210 had symptoms. ${trialResult} Conclusions: The findings support further evaluation.`;
 
 test('整篇分析把随机试验接到替代论点，引用结果并保留对照和时长', async () => {
   const { app, context } = loadApp();
@@ -808,6 +808,9 @@ test('修改方案按不同稿件原句去重并优先列出较大的论证问�
   const make = (text, priority) => ({ writing: { target: { text }, priority } });
   const plan = app.draftRevisionPlan([make('疗效', 3), make('依赖', 4), make('疗效', 5), make('背景', 1)]);
   assert.deepEqual(Array.from(plan), [2, 1]);
+  const ranked = app.draftRevisionPlan([{ ...make('疗效', 5), paper: { type: 'preprint' } },
+    { ...make('疗效', 5), paper: { type: 'article' } }]);
+  assert.deepEqual(Array.from(ranked), [1]);
 });
 
 test('整篇分析对比匹配论点的结果方向，提示补强证据或引入反方', () => {

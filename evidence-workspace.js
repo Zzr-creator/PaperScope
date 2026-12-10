@@ -180,6 +180,10 @@ function evidencePaperLink(paper) {
   return safeUrl(paper.url) || safeUrl(paper.openalexUrl);
 }
 
+function registrationLabel(value) {
+  return String(value || '').replace(/&(?:amp|#38|#x26);/gi, '&');
+}
+
 async function checkPublicationIdentity(paper, signal) {
   if (!paper.doi) return { status: 'missing' };
   const options = { signal, headers: { Accept: 'application/json' } };
@@ -211,6 +215,8 @@ async function checkPublicationIdentity(paper, signal) {
 }
 
 function publicationIdentity(paper, record) {
+  record = { ...record, title: registrationLabel(record.title), venue: registrationLabel(record.venue),
+    publisher: registrationLabel(record.publisher) };
   if (!record.title) return { ...record, status: 'registered' };
   if (!titleMatchesRegistration(paper.title, record.title)) return { ...record, status: 'title-mismatch' };
   if (normalizeTitle(paper.title) !== normalizeTitle(record.title)) return { ...record, status: 'title-similar' };

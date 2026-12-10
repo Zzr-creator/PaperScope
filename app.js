@@ -1268,17 +1268,21 @@ function draftEvidence(papers, plan) {
 function renderDraftEvidence(items) {
   if (!items.length) return '<p>未找到文本明确匹配这些主题的论文。可试试中英文关键词，或只粘贴标题和摘要重新分析。</p>';
   return `<p class="field-hint">以下摘录来自公开摘要。它们提供可核查的线索，请结合研究对象、方法和原文判断是否支持你的论点。</p>
-    <div class="draft-evidence-list">${items.map(({ paper, focuses, excerpts, relatedOnly, assessment }) => {
+    ${draftRevisionPlanMarkup(items)}
+    <div class="draft-evidence-list">${items.map(({ paper, focuses, excerpts, relatedOnly, assessment, writing }, index) => {
       const source = paper.url || paper.openalexUrl;
-      return `<article class="draft-evidence">
+      const snippet = ['support', 'counter'].includes(assessment?.relation) ? assessment.snippet : writing?.quote || assessment?.snippet;
+      const moreExcerpts = excerpts.filter(({ text }) => text !== snippet);
+      return `<article class="draft-evidence" data-draft-paper="${index}" tabindex="-1">
         <h4>${escapeHTML(paper.title)}</h4>
         <p class="modal-meta">${escapeHTML(authorPreview(paper.authors))} · ${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</p>
         <p>${escapeHTML([typeNames[paper.type], ...focuses.map(focus => focus.label)].filter(Boolean).join(' · '))}</p>
         ${relatedOnly ? '<p class="field-hint">相关线索 · 仅匹配一个核心概念</p>' : ''}
         ${assessment ? claimEvidenceMarkup(assessment) : ''}
-        ${assessment?.snippet ? `<p><strong>可核对的摘要原句</strong></p><blockquote>${escapeHTML(assessment.snippet)}</blockquote>`
-          : excerpts.length ? excerpts.map(({ text, label }) => `<p><strong>${label}</strong></p><blockquote>${escapeHTML(text)}</blockquote>`).join('')
-          : '<p>这一条目可作为检索线索，暂无可摘录的匹配摘要。</p>'}
+        ${paperWritingMarkup(writing, index)}
+        ${snippet ? `<p><strong>可核对的摘要原句</strong></p><blockquote>${escapeHTML(snippet)}</blockquote>` : ''}
+        ${moreExcerpts.map(({ text, label }) => `<p><strong>${label}</strong></p><blockquote>${escapeHTML(text)}</blockquote>`).join('')}
+        ${!snippet && !moreExcerpts.length ? '<p>这一条目可作为检索线索，暂无可摘录的匹配摘要。</p>' : ''}
         ${source ? `<a class="card-button" href="${escapeHTML(source)}" target="_blank" rel="noopener noreferrer">查看论文来源</a>` : ''}
         <div class="paper-tools" data-draft-paper-tools></div>
       </article>`;
@@ -1328,15 +1332,42 @@ async function analyzeDraft(draft, output, focusText = '', claim = '') {
         partial = true;
       }
     }
+    const writingTargets = draftWritingTargets(body, claim);
+    items = items.map(item => {
+      const assessment = claim ? assessClaimEvidence(claim, item) : null;
+      return { ...item, assessment, writing: analyzePaperWriting({ ...item, assessment }, writingTargets) };
+    });
     if (claim) {
       const order = { support: 0, counter: 0, insufficient: 1, background: 2 };
-      items = items.map(item => ({ ...item, assessment: assessClaimEvidence(claim, item) }))
-        .sort((a, b) => order[a.assessment.relation] - order[b.assessment.relation]);
+      items.sort((a, b) => order[a.assessment.relation] - order[b.assessment.relation] || b.writing.priority - a.writing.priority);
     }
     evidence.innerHTML = (partial ? '<p>部分检索未完成，目前展示已返回的结果。</p>' : '')
       + renderDraftEvidence(items);
     evidence.querySelectorAll?.('[data-draft-paper-tools]').forEach((host, index) => {
-      mountPaperTools(host, items[index].paper, { claim, assessment: items[index].assessment });
+      const { paper, assessment, writing } = items[index];
+      mountPaperTools(host, paper, { claim: claim || writing.target?.text || '', assessment: {
+        ...assessment, snippet: ['support', 'counter'].includes(assessment?.relation) ? assessment.snippet
+          : writing.quote || assessment?.snippet || items[index].excerpts[0]?.text,
+        reason: [assessment?.reason, writing.advice].filter(Boolean).join(' ')
+      } });
+    });
+    evidence.querySelectorAll?.('[data-revision-paper]').forEach(button => {
+      button.addEventListener('click', () => {
+        const card = evidence.querySelector(`[data-draft-paper="${button.dataset.revisionPaper}"]`);
+        card?.focus();
+        card?.scrollIntoView({ block: 'nearest' });
+      });
+    });
+    evidence.querySelectorAll?.('[data-revision-target]').forEach(button => {
+      button.addEventListener('click', () => {
+        const input = document.getElementById('draftText');
+        const sentence = items[Number(button.dataset.revisionTarget)].writing.target.text;
+        const start = input.value.indexOf(sentence);
+        if (start < 0) return;
+        input.focus();
+        input.setSelectionRange(start, start + sentence.length);
+        input.scrollIntoView({ block: 'nearest' });
+      });
     });
   } catch (error) {
     if (!controller.signal.aborted) evidence.textContent = error.message || '暂时无法检索，请稍后再试。';

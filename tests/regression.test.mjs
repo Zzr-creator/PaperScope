@@ -104,7 +104,8 @@ function loadApp(session = new Map()) {
     fetchSubscriptionWindow, subscribeCurrent, checkSubscriptions, openLibrary, openInsights,
     closeModal, normalizePaper, paperKey, restoreSharedSearch, extractDraftTopics, analyzeDraft,
     draftBody, draftSearchPlan, draftEvidence, assessClaimEvidence, checkPublicationIdentity,
-    evidenceMaterialType, fetchCitationTrail, addWritingEvidence, outlineEntries, writingOutlineMarkdown
+    evidenceMaterialType, fetchCitationTrail, addWritingEvidence, outlineEntries, writingOutlineMarkdown,
+    draftWritingTargets, analyzePaperWriting, draftRevisionPlan
   };`, context);
   return { app: context.__app, context, document, localStorage, noteTextareas };
 }
@@ -725,4 +726,102 @@ test('写作提纲按论点保留摘录及限制，去重参考文献和待核 D
   assert.match(apa, /## 参考文献\n\n1\. \(2025\)\. Chatbot evidence\./);
   assert.doesNotMatch(apa, /10\.1234\/evidence|\n2\./);
   assert.match(app.writingOutlineMarkdown(rows, 'gbt'), /Chatbot evidence\\\[J\\\]/);
+});
+
+const draftReplacement = 'Generative AI chatbots can never replace professional psychotherapy.';
+const trialResult = 'Results: Chatbot users showed significantly greater reductions in symptoms of MDD (score: 6.13 versus 2.63) at follow-up.';
+const trialAbstract = `Methods: In a randomized trial, 210 adults received a 4-week chatbot intervention or were assigned to a waitlist. ${trialResult} Conclusions: The findings support further evaluation.`;
+
+test('整篇分析把随机试验接到替代论点，引用结果并保留对照和时长', async () => {
+  const { app, context } = loadApp();
+  const paper = rawPaper(801, 'Randomized trial of a generative AI chatbot for mental health treatment');
+  paper.abstract_inverted_index = {};
+  trialAbstract.split(' ').forEach((word, index) => {
+    (paper.abstract_inverted_index[word] ||= []).push(index);
+  });
+  const draft = `Generative AI and psychotherapy\n\n${draftReplacement}\n\nReferences\nCaffeine improves memory retention.`;
+  const evidence = { innerHTML: '', textContent: '' };
+  context.fetch = async (url, options) => {
+    assert.doesNotMatch(url, /never|Caffeine|professional psychotherapy/i);
+    assert.equal(options.body, undefined);
+    return response([paper]);
+  };
+  await app.analyzeDraft(draft, { innerHTML: '', querySelector: () => evidence });
+  assert.match(evidence.innerHTML, /写作修改方案/);
+  assert.match(evidence.innerHTML, /区分研究疗效与独立替代/);
+  assert.match(evidence.innerHTML, /等待名单/);
+  assert.match(evidence.innerHTML, /4-week/);
+  assert.match(evidence.innerHTML, /治疗直接比较/);
+  assert.match(evidence.innerHTML, /稿件第 2 段/);
+  assert.ok(evidence.innerHTML.includes(trialResult));
+  assert.doesNotMatch(evidence.innerHTML, /Caffeine/);
+});
+
+test('未来假设和无显著改善的试验不被当作已观察到的临床获益', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(802, 'Randomized trial of a generative AI chatbot for mental health'));
+  const targets = app.draftWritingTargets(draftReplacement);
+  const methods = 'Methods: In a randomized trial, 120 adults were assigned to the chatbot or a waitlist.';
+  for (const remainder of [
+    'We investigate whether chatbot use is associated with reduced depressive symptoms.',
+    'Results: The chatbot group showed no significant improvement in depression symptoms.'
+  ]) {
+    paper.abstract = `${methods} ${remainder}`;
+    const writing = app.analyzePaperWriting({ paper }, targets);
+    assert.notEqual(writing.action, '区分研究疗效与独立替代');
+    assert.doesNotMatch(writing.advice, /承认该研究报告的症状改善/);
+  }
+});
+
+test('选择因果句时定位用户所选原文并提示自行选择的使用频率', () => {
+  const { app } = loadApp();
+  const claim = 'Frequent chatbot use causes higher emotional dependence in the long term.';
+  const paper = app.normalizePaper(rawPaper(803, 'Psychosocial effects of frequent chatbot use'));
+  paper.abstract = 'Methods: We conducted a four-week randomized experiment of conversation formats. Results: Voluntary chatbot use was associated with higher emotional dependence.';
+  const targets = app.draftWritingTargets(`Background.\n\n${claim}`, claim);
+  const writing = app.analyzePaperWriting({ paper }, targets);
+  assert.equal(writing.target.text, claim);
+  assert.equal(writing.target.paragraph, 2);
+  assert.equal(writing.action, '收窄因果或长期结论');
+  assert.match(writing.advice, /自行选择/);
+  assert.match(writing.quote, /Voluntary chatbot use was associated/);
+});
+
+test('非预设领域中文稿按词语对应研究，未提供摘要的文献不给效果结论', () => {
+  const { app } = loadApp();
+  const targets = app.draftWritingTargets('背景介绍\n\n城市树冠覆盖能够降低城区气温。\n\n锂电池回收可以减少材料损失。');
+  const paper = app.normalizePaper(rawPaper(804, '城市树冠覆盖和城区气温的观测研究'));
+  paper.abstract = '结果显示，树冠覆盖地区的城区气温下降。';
+  let writing = app.analyzePaperWriting({ paper }, targets);
+  assert.equal(writing.target.text, '城市树冠覆盖能够降低城区气温。');
+  assert.equal(writing.target.paragraph, 2);
+  assert.match(writing.quote, /城区气温下降/);
+  paper.abstract = '';
+  writing = app.analyzePaperWriting({ paper }, targets);
+  assert.equal(writing.action, '先查原文');
+  assert.equal(writing.quote, '');
+  assert.equal(writing.priority, 0);
+});
+
+test('修改方案按不同稿件原句去重并优先列出较大的论证问题', () => {
+  const { app } = loadApp();
+  const make = (text, priority) => ({ writing: { target: { text }, priority } });
+  const plan = app.draftRevisionPlan([make('疗效', 3), make('依赖', 4), make('疗效', 5), make('背景', 1)]);
+  assert.deepEqual(Array.from(plan), [2, 1]);
+});
+
+test('整篇分析对比匹配论点的结果方向，提示补强证据或引入反方', () => {
+  const { app } = loadApp();
+  const targets = app.draftWritingTargets(`Study introduction.\n\n${associationClaim}\n\nTree canopy is associated with lower air temperature.`);
+  const paper = app.normalizePaper(rawPaper(805, 'Chatbot use and emotional dependence'));
+  paper.abstract = positiveFinding;
+  const supportive = app.analyzePaperWriting({ paper }, targets);
+  assert.equal(supportive.target.text, associationClaim);
+  assert.equal(supportive.relation, 'support');
+  assert.equal(supportive.action, '补强现有论点');
+  paper.abstract = negativeFinding;
+  const conflicting = app.analyzePaperWriting({ paper }, targets);
+  assert.equal(conflicting.relation, 'counter');
+  assert.equal(conflicting.action, '加入反方证据');
+  assert.equal(conflicting.quote, negativeFinding);
 });

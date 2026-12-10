@@ -54,6 +54,62 @@ const DRAFT_CONCEPT_GROUPS = [
   ['machine translation', 'neural translation', '机器翻译', '神经机器翻译'],
   ['transformer*', 'self attention', 'multi head attention', '自注意力', '多头注意力']
 ];
+const DRAFT_DOMAIN_PAIRS = [
+  [['urban heat', 'heat island', 'air temperature', 'surface temperature', 'urban cooling', 'summer temperature', '城市热岛', '城区气温', '地表温度', '城市降温', '热岛', '气温'],
+    ['tree canopy', 'urban trees', 'tree cover', 'urban forest*', 'street trees', '树冠覆盖', '城区树木', '城市绿地']],
+  [['lithium ion batter*', 'spent lithium batter*', 'lithium ion cathod*', '锂离子电池', '锂电池'],
+    ['hydrometallurg*', 'metal recovery', 'recycling', 'leaching', '湿法冶金', '金属回收', '回收', '浸出']],
+  [['perovskite solar cell*', 'perovskite photovoltaic*', 'perovskite', '钙钛矿太阳能电池', '钙钛矿'],
+    ['operational stability', 'degradation', 'moisture', 'humidity', 'stability', '稳定性', '湿度', '水分', '降解']],
+  [['ocean acidification', 'seawater ph', 'carbonate saturation', '海洋酸化', '海水酸碱度'],
+    ['coral calcification', 'coral growth', 'coral', 'scleractinian', '珊瑚钙化', '珊瑚', '钙化']],
+  [['microplastic*', 'polystyrene particle*', 'nanoplastic*', '微塑料', '纳米塑料'],
+    ['oxidative stress', 'reactive oxygen species', 'antioxidant response', '氧化应激', '活性氧', '抗氧化响应']],
+  [['nitrogen fertiliz*', 'nitrogen fertilis*', 'nitrogen application', 'nitrogen management', '氮肥', '施氮'],
+    ['wheat yield', 'grain yield', 'wheat', 'triticum', '小麦', '籽粒产量']],
+  [['agricultural intensification', 'intensive farming', 'land use intensity', 'agricultural landscape', 'land use', '集约化农业', '集约农业', '农业集约化', '土地利用'],
+    ['pollinator diversity', 'pollinator richness', 'pollinator*', 'wild bees', '传粉者', '授粉昆虫', '传粉昆虫']],
+  [['reforestation', 'afforestation', 'forest restoration', 'forest recovery', '重新造林', '造林', '森林恢复'],
+    ['soil organic carbon', 'soil carbon', 'carbon stock*', 'carbon sequestration', '土壤有机碳', '土壤碳', '碳储量']],
+  [['wastewater', 'sewage treatment', 'activated sludge', '污水处理', '废水处理', '废水'],
+    ['antibiotic resistance genes', 'antimicrobial resistance', 'antibiotic resistance', 'resistome', '抗生素抗性基因', '抗生素耐药', '抗性基因']],
+  [['glacier mass balance', 'glacier mass loss', 'glacier retreat', 'glacier*', '冰川质量', '冰川消融', '冰川'],
+    ['climate warming', 'air temperature', 'climate change', 'temperature', '气候变暖', '全球变暖', '温度', '气温']],
+  [['nickel iron', 'nife', 'nickel and iron', '镍铁催化剂', '镍铁'],
+    ['oxygen evolution reaction', 'oer', 'overpotential', 'water electrolysis', '析氧反应', '过电位', '电解水']],
+  [['sedimentary basin*', 'sediment*', 'site effect*', 'soft soil', '沉积盆地', '场地效应', '软土'],
+    ['seismic amplification', 'ground motion amplification', 'earthquake ground motion', 'seismic ground motion', 'ground motion', '地震地面运动', '地面运动', '地震放大']]
+];
+const DRAFT_SOCIAL_PAIRS = [
+  [['minimum wage', 'wage floor', '最低工资', '最低薪资'], ['employment', 'labor market', 'labour market', 'job loss', '就业', '劳动市场', '失业']],
+  [['door to door canvassing', 'voter mobiliz*', 'voter mobilis*', 'get out the vote', 'canvass*', '竞选动员', '选民动员', '拉票'],
+    ['voter turnout', 'electoral participation', 'voter participation', 'turnout', '投票率', '选举参与', '选民参与']],
+  [['residential segregation', 'housing segregation', 'neighborhood segregation', 'racial segregation', '居住隔离', '住房隔离', '社区隔离'],
+    ['educational inequality', 'school segregation', 'educational outcomes', 'school*', 'education', '教育机会', '教育不平等', '教育']],
+  [['newspaper framing', 'news framing', 'media framing', 'news media', 'newspaper*', '新闻框架', '报纸', '新闻媒体'],
+    ['immigration', 'migrant*', 'refugee*', 'asylum seeker*', '移民', '难民', '庇护申请者']],
+  [['literary translation', 'translation of fiction', 'fiction translation', 'translation', '文学翻译', '小说翻译', '翻译'],
+    ['postcolonial fiction', 'postcolonial literature', 'postcolonial', 'cultural identity', '后殖民小说', '后殖民', '文化身份']],
+  [['oral history', 'oral histories', 'oral testimony', 'oral testimonies', '口述历史', '口述史', '口述证词'],
+    ['collective memory', 'social memory', 'cultural memory', 'historical memory', '集体记忆', '社会记忆', '文化记忆']],
+  [['historical corpora', 'diachronic corpora', 'historical corpus', 'corpus linguistics', 'corpus', 'corpora', '历时语料库', '历史语料库', '语料库'],
+    ['semantic change', 'semantic shift', 'language change', 'diachronic', '词义演变', '语义变化', '语言演变']],
+  [['industrial robot*', 'robot adoption', 'automation', '工业机器人', '机器人应用', '自动化'],
+    ['wage inequality', 'wage distribution', 'wage*', 'income inequality', '工资', '薪资', '收入不平等']],
+  [['digital museum*', 'virtual museum*', 'digital collection*', 'digitiz*', 'digitis*', '数字博物馆', '博物馆藏品数字化', '数字化'],
+    ['cultural heritage', 'museum access', 'heritage access', 'museum', '文化遗产', '博物馆', '公共访问']],
+  [['procedural justice', 'procedural equity', 'participatory justice', '程序正义', '程序公平'],
+    ['climate justice', 'climate policy', 'climate change', 'environmental justice', '气候正义', '气候政策', '环境正义']],
+  [['migrant remittance*', 'remittance*', 'migrant transfer*', '移民汇款', '汇款'],
+    ['school enrollment', 'school enrolment', 'school attendance', 'schooling', 'education', '入学率', '入学', '教育']],
+  [['colonial map*', 'colonial cartograph*', 'historical map*', 'cartograph*', 'mapping', '殖民制图', '历史地图', '制图'],
+    ['territorial boundar*', 'imperial territori*', 'colonial border*', 'territorial', 'colonial', 'imperial', '领土边界', '殖民', '帝国', '领土']]
+];
+const DRAFT_DOMAIN_SCOPES = {
+  'microplastic*': ['fish', 'zebrafish', 'carp', 'teleost*', 'medaka', '鱼类', '斑马鱼', '鲤鱼'],
+  'glacier mass balance': ['mass loss', 'mass balance', 'ice loss', 'glacier retreat', 'glacier melt', '冰川质量', '冰川退缩', '冰川消融'],
+  'literary translation': ['fiction', 'novel*', 'storytelling', '小说', '虚构作品']
+};
 const TOPIC_EXPANSIONS = [
   { keys: ['artificial intelligence', '人工智能', 'ai'], terms: ['artificial intelligence', '人工智能', 'AI'] },
   { keys: ['psychotherapy', 'psychological intervention', 'psychological treatment', '心理治疗', '心理干预', '心理咨询'], terms: ['psychotherapy', 'psychological intervention', 'psychological treatment', 'psychological counseling', 'psychological counselling', '心理治疗', '心理干预', '心理咨询'] },
@@ -1050,9 +1106,7 @@ function toggleCompare(paperId, checked) {
 }
 
 function abstractSentences(paper) {
-  if (!paper.abstract) return [];
-  return (paper.abstract.match(/[^.!?。！？]+[.!?。！？]+|[^.!?。！？]+$/g) || [])
-    .map(sentence => sentence.trim()).filter(Boolean);
+  return writingSentences(paper.abstract);
 }
 
 const EVIDENCE_LABELS = {
@@ -1168,6 +1222,16 @@ function draftMatchesGroup(text, terms) {
   });
 }
 
+function draftDomainConceptPair(text, heading = text) {
+  const pairs = [...DRAFT_DOMAIN_PAIRS, ...DRAFT_SOCIAL_PAIRS]
+    .filter(pair => pair.every(group => draftMatchesGroup(text, group)));
+  const pair = pairs.sort((a, b) => b.filter(group => draftMatchesGroup(heading, group)).length
+    - a.filter(group => draftMatchesGroup(heading, group)).length)[0];
+  if (!pair) return null;
+  const scope = DRAFT_DOMAIN_SCOPES[pair[0][0]];
+  return scope && draftMatchesGroup(text, scope) ? [...pair, scope] : pair;
+}
+
 function draftSearchPlan(text, topics, focusText) {
   const focusTerms = getTopicSegments(focusText).map(term => term.normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{N} -]/gu, '').trim()).filter(term => term.length > 1 && term.length <= 42).slice(0, 2);
@@ -1176,10 +1240,12 @@ function draftSearchPlan(text, topics, focusText) {
   const heading = text.trim().split(/[\r\n]+/, 1)[0].slice(0, 190);
   const concepts = DRAFT_CONCEPT_GROUPS.filter(group => draftMatchesGroup(text, group))
     .sort((a, b) => Number(draftMatchesGroup(heading, b)) - Number(draftMatchesGroup(heading, a)));
+  const domainPair = mentalHealth ? null : draftDomainConceptPair(text, heading);
   const groups = mentalHealth
     ? [DRAFT_MENTAL_HEALTH_TERMS, DRAFT_AI_TERMS]
-    : concepts.length >= 2 ? concepts.slice(0, 2) : [topics.slice(0, 1), topics.slice(1)].filter(group => group.length);
+    : domainPair || (concepts.length >= 2 ? concepts.slice(0, 2) : [topics.slice(0, 1), topics.slice(1)].filter(group => group.length));
   const generative = mentalHealth && /generative\s+ai|large language models?|\bllms?\b|生成式|大语言模型/i.test(text);
+  const workTypes = DRAFT_SOCIAL_PAIRS.some(pair => pair[0] === domainPair?.[0]) ? [...DRAFT_WORK_TYPES, 'book'] : DRAFT_WORK_TYPES;
   const focuses = mentalHealth ? DRAFT_MENTAL_HEALTH_FOCUSES.filter(item => item.cue.test(text)) : [];
   if (focusTerms.length) focuses.unshift({ label: '你指定的论点', terms: focusTerms });
   const selectedFocuses = focuses.slice(0, 3);
@@ -1192,23 +1258,23 @@ function draftSearchPlan(text, topics, focusText) {
   const makeQuery = (label, searchGroups, perPage) => {
     const search = searchGroups.map(group => buildGroupClause(group)).join(' AND ');
     const field = /[*?]/.test(search) ? 'title_and_abstract.search.exact' : 'title_and_abstract.search';
-    const filters = [`type:${DRAFT_WORK_TYPES.join('|')}`, `${field}:${search}`];
+    const filters = [`type:${workTypes.join('|')}`, `${field}:${search}`];
     if (generative) filters.push('from_publication_date:2022-11-30');
     const params = new URLSearchParams({ per_page: String(perPage), filter: filters.join(',') });
     return { label, search, url: `${API_BASE}?${params}` };
   };
-  const queries = [makeQuery('核心主题', groups.map(group => queryTerms(group, 3, true)), 30)];
-  if (!mentalHealth && concepts.length >= 2 && usesChinese) {
-    const translated = makeQuery('英文主题词补查', groups.map(group => queryTerms(group, 3, false)), 24);
+  const queries = [makeQuery('核心主题', groups.map(group => queryTerms(group, domainPair ? 5 : 3, true)), 30)];
+  if (!mentalHealth && (domainPair || concepts.length >= 2) && usesChinese) {
+    const translated = makeQuery('英文主题词补查', groups.map(group => queryTerms(group, domainPair ? 5 : 3, false)), 24);
     if (translated.url !== queries[0].url) queries.push(translated);
   }
   selectedFocuses.forEach(focus => {
     const core = groups.map(group => queryTerms(group, 2, true));
     queries.push(makeQuery(focus.label, [...core, queryTerms(focus.terms, 2, false)], 18));
   });
-  const allowRelated = !mentalHealth && concepts.length >= 2;
+  const allowRelated = !mentalHealth && (Boolean(domainPair) || concepts.length >= 2);
   const relatedQuery = allowRelated ? makeQuery('结果较少时补查', [queryTerms(groups[0], 3, true)], 18) : null;
-  return { groups, focuses: selectedFocuses, queries, generative, allowRelated, relatedQuery };
+  return { groups, focuses: selectedFocuses, queries, generative, allowRelated, relatedQuery, workTypes, domainSpecific: Boolean(domainPair) };
 }
 
 function draftExcerpts(paper, terms) {
@@ -1236,7 +1302,7 @@ function draftEvidence(papers, plan) {
     const type = paper.type === 'proceedings-article' ? 'conference-paper' : paper.type;
     const groupMatches = plan.groups.map(group => draftMatchesGroup(text, group));
     const exact = groupMatches.every(Boolean);
-    if (!DRAFT_WORK_TYPES.includes(type) || (!exact && !(plan.allowRelated && groupMatches[0]))) continue;
+    if (!(plan.workTypes || DRAFT_WORK_TYPES).includes(type) || (!exact && !(plan.allowRelated && groupMatches[0]))) continue;
     if (/^(?:(?:a |an )?letter (?:to the editor|about|regarding|in response to)|response to (?:the |a )?letters?\b|(?:editorial|correction|erratum|retraction)\s*:)/i.test(paper.title)) continue;
     const focuses = plan.focuses.filter(focus => draftMatchesGroup(text, focus.terms));
     const titleFocuses = focuses.filter(focus => draftMatchesGroup(paper.title, focus.terms));
@@ -1245,8 +1311,9 @@ function draftEvidence(papers, plan) {
     const studyDesign = /\brandomi[sz]ed\b|\bsystematic review\b|\bmeta-analysis\b|随机对照|系统综述|荟萃分析/i.test(text);
     const sourceScore = ['journal', 'conference'].includes(paper.sourceType) ? 2 : 0;
     const generativeMatch = plan.generative && /generative\s+ai|large language models?|\bllms?\b|chatgpt|生成式|大语言模型/i.test(text);
-    const score = titleHits * 4 + focuses.length * 3 + titleFocuses.length * 5 + excerpts.length * 2
-      + sourceScore + (studyDesign ? 3 : 0) + (generativeMatch ? 6 : 0);
+    const directExcerpt = plan.domainSpecific && excerpts.some(entry => plan.groups.every(group => draftMatchesGroup(entry.text, group)));
+    const score = titleHits * (plan.domainSpecific ? 8 : 4) + focuses.length * 3 + titleFocuses.length * 5 + excerpts.length * 2
+      + sourceScore + (!plan.domainSpecific && studyDesign ? 3 : 0) + (generativeMatch ? 6 : 0) + (directExcerpt ? 3 : 0);
     ranked.push({ paper, focuses, excerpts, score, relatedOnly: !exact });
   }
   ranked.sort((a, b) => Number(a.relatedOnly) - Number(b.relatedOnly) || b.score - a.score);

@@ -762,15 +762,13 @@ test('未来假设和无显著改善的试验不被当作已观察到的临床�
   const paper = app.normalizePaper(rawPaper(802, 'Randomized trial of a generative AI chatbot for mental health'));
   const targets = app.draftWritingTargets(draftReplacement);
   const methods = 'Methods: In a randomized trial, 120 adults were assigned to the chatbot or a waitlist.';
-  for (const remainder of [
-    'We investigate whether chatbot use is associated with reduced depressive symptoms.',
-    'Results: The chatbot group showed no significant improvement in depression symptoms.'
-  ]) {
-    paper.abstract = `${methods} ${remainder}`;
-    const writing = app.analyzePaperWriting({ paper }, targets);
-    assert.notEqual(writing.action, '区分研究疗效与独立替代');
-    assert.doesNotMatch(writing.advice, /承认该研究报告的症状改善/);
-  }
+  paper.abstract = `${methods} We investigate whether chatbot use is associated with reduced depressive symptoms.`;
+  assert.notEqual(app.analyzePaperWriting({ paper }, targets).action, '区分研究疗效与独立替代');
+  paper.abstract = `${methods} Results: No significant difference in depression symptoms was found between groups.`;
+  const writing = app.analyzePaperWriting({ paper }, targets);
+  assert.equal(writing.trial.findings, 'null');
+  assert.match(writing.advice, /组间比较未达到统计显著/);
+  assert.doesNotMatch(writing.advice, /干预组改善更多/);
 });
 
 test('选择因果句时定位用户所选原文并提示自行选择的使用频率', () => {
@@ -827,4 +825,81 @@ test('整篇分析对比匹配论点的结果方向，提示补强证据或引�
   assert.equal(conflicting.relation, 'counter');
   assert.equal(conflicting.action, '加入反方证据');
   assert.equal(conflicting.quote, negativeFinding);
+});
+
+const structuredTrialMethods = 'Methods: We conducted a national randomized controlled trial of adults (N=210). Participants were randomly assigned to a 4-week chatbot intervention (N=106) or waitlist control (N=104). Waitlisted controls gained app access after 8 weeks. Primary outcomes were depressive symptoms at postintervention (4 weeks) and follow-up (8 weeks). Secondary outcomes included therapeutic alliance.';
+const structuredTrialResults = 'Results: Chatbot users showed significantly greater reductions in depressive symptoms than controls. Participants rated the therapeutic alliance as comparable to that of human therapists.';
+
+test('分开提取样本、分组、干预时长、测量时点和次要结局', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(901, 'Randomized trial of a generative AI chatbot for mental health'));
+  paper.abstract = `${structuredTrialMethods} ${structuredTrialResults}`;
+  const writing = app.analyzePaperWriting({ paper }, app.draftWritingTargets(draftReplacement));
+  assert.equal(writing.trial.sample, '210');
+  assert.equal(writing.trial.population, '成人');
+  assert.deepEqual(Array.from(writing.trial.comparators), ['等待名单']);
+  assert.deepEqual(Array.from(writing.trial.intervention), ['4周']);
+  assert.deepEqual(Array.from(writing.trial.assessment), ['4周', '8周']);
+  assert.deepEqual(Array.from(writing.trial.outcomeLabels), ['抑郁症状']);
+  assert.equal(writing.trial.chatbotImprovement, true);
+  assert.match(writing.advice, /替代能力需另行与治疗师实施的心理治疗直接比较/);
+  assert.match(writing.advice, /治疗联盟是次要结局/);
+  assert.match(writing.advice, /抑郁症状在干预组改善更多/);
+  assert.equal(writing.relation, '');
+});
+
+test('成果混合时保留两个结果和各自的指标', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(902, 'Randomized trial of a generative AI chatbot for mental health'));
+  paper.abstract = `${structuredTrialMethods} ${structuredTrialResults} The groups showed no significant difference in anxiety symptoms.`;
+  const writing = app.analyzePaperWriting({ paper }, app.draftWritingTargets(draftReplacement));
+  assert.equal(writing.trial.findings, 'mixed');
+  assert.deepEqual(Array.from(writing.trial.nullLabels), ['焦虑症状']);
+  assert.match(writing.trial.nullQuote, /no significant difference in anxiety/);
+  assert.match(writing.advice, /抑郁症状在干预组改善更多.*焦虑症状的组间差异未达到统计显著/);
+});
+
+test('真人对照无显著差异时提示查等效界值，不能归为相同疗效', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(903, 'Randomized trial of a generative AI chatbot for mental health'));
+  paper.abstract = 'Methods: Adults were randomly assigned to a chatbot intervention or therapist-delivered psychotherapy. Results: Depression symptoms did not differ between groups.';
+  const writing = app.analyzePaperWriting({ paper }, app.draftWritingTargets(draftReplacement));
+  assert.deepEqual(Array.from(writing.trial.comparators), ['治疗师实施的心理治疗']);
+  assert.match(writing.advice, /组间比较未达到统计显著/);
+  assert.match(writing.advice, /预设等效或非劣效界值、效应区间/);
+  assert.doesNotMatch(writing.advice, /另行与治疗师/);
+});
+
+test('弃用背景和结论中的臆测，识别对照组获益方向', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(904, 'Randomized trial of a generative AI chatbot for mental health'));
+  const targets = app.draftWritingTargets(draftReplacement);
+  paper.abstract = 'Background: A past waitlist trial showed greater reductions in depression symptoms. Methods: We randomly assigned participants to different forms of interaction. Conclusions: A chatbot might improve depression symptoms.';
+  assert.equal(app.analyzePaperWriting({ paper }, targets).trial, null);
+  paper.abstract = `${structuredTrialMethods} Results: The chatbot group experienced lower depression symptoms at follow-up.`;
+  assert.equal(app.analyzePaperWriting({ paper }, targets).trial, null);
+  paper.abstract = 'Methods: We randomly assigned patients to the chatbot intervention or therapist-delivered psychotherapy. Results: The therapist group showed greater reductions in depression symptoms than the chatbot group.';
+  const writing = app.analyzePaperWriting({ paper }, targets);
+  assert.equal(writing.trial.chatbotImprovement, false);
+  assert.doesNotMatch(writing.advice, /干预组改善更多/);
+});
+
+test('同一句里方向不同的结果按各自指标解释', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(905, 'Randomized trial of a generative AI chatbot for mental health'));
+  paper.abstract = `${structuredTrialMethods} Results: Chatbot users showed greater reductions in depressive symptoms than controls, whereas anxiety symptoms did not differ between groups.`;
+  const writing = app.analyzePaperWriting({ paper }, app.draftWritingTargets(draftReplacement));
+  assert.equal(writing.trial.findings, 'mixed');
+  assert.deepEqual(Array.from(writing.trial.outcomeLabels), ['抑郁症状']);
+  assert.deepEqual(Array.from(writing.trial.nullLabels), ['焦虑症状']);
+});
+
+test('比较不同试验设计时优先直接比较的证据', () => {
+  const { app } = loadApp();
+  const target = { text: draftReplacement, paragraph: 1 };
+  const plan = app.draftRevisionPlan([
+    { paper: { type: 'article' }, writing: { priority: 5, target, trial: { comparators: ['等待名单'] } } },
+    { paper: { type: 'article' }, writing: { priority: 5, target, trial: { comparators: ['治疗师实施的心理治疗'] } } }
+  ]);
+  assert.deepEqual(Array.from(plan), [1]);
 });

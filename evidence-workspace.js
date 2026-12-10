@@ -186,7 +186,6 @@ const WRITING_FACETS = [
 ];
 const WRITING_GENERIC = new Set('support important information specific major significant related associated effect effects available based higher lower test tests patients people influence provide model models chatbot chatbots data treatment improve changes 是否 具有 有关 通过 人们 支持 作用 得到 进行'.split(' '));
 const WRITING_RESULT = /^(?:results?|findings?|conclusions?)\s*[:：]|\b(?:significantly|associated with|we (?:found|observed)|participants (?:reported|showed)|relative to|(?:showed|experienced) (?:greater|lower|higher|improved)|no significant)\b|结果[:：]|显著|结果显示|结果表明|研究发现|观察到/i;
-const WRITING_FOLLOWUP = /\b\d{1,3}[ -](?:days?|weeks?|months?|years?)\b|\b(?:one|two|three|four|six|eight|twelve)[ -](?:days?|weeks?|months?|years?)\b|\d{1,3}\s*(?:天|周|个月|年)/i;
 const WRITING_DESIGN = /\b(?:randomi[sz]\w*|randomly assigned|were assigned to|meta-analysis|systematic review|cross-sectional|qualitative|observational|grounded theory|survey|semistructured interviews?)\b|随机|荟萃分析|系统综述|横断面|质性|观察性|问卷|访谈/i;
 const WRITING_ABSOLUTE = /\b(?:always|never|forever|in all cases|only way|all (?:patients|users)|impossible|inevitabl\w*)\b|永远|必然|唯一|所有患者|所有用户|一定会/i;
 const WRITING_SENTENCES = new Intl.Segmenter('en', { granularity: 'sentence' });
@@ -198,6 +197,84 @@ const WRITING_COMPARATORS = [
   [/\brules?[ -]based\b|基于规则/i, '基于规则的系统'],
   [/\b(?:clinician|therapist|human)[ -](?:led|delivered) psychotherapy\b|真人治疗组|治疗师实施的心理治疗/i, '治疗师实施的心理治疗']
 ];
+const TRIAL_ASSIGNMENT = /\b(?:(?:randomi[sz]ed|assigned|allocated)\b.{0,70}?\bto\b|(?:comparison|control) (?:group|arm) (?:received|was offered))|随机(?:分配|分为)|(?:对照|比较)组(?:接受|采用)/i;
+const TRIAL_MEASUREMENT = /\b(?:follow[ -]up|post[ -]?intervention|assess\w*|primary outcomes?|measur\w*)\b|随访|干预后|主要终点|评估时间|测量时点/i;
+const TRIAL_SYMPTOMS = [
+  [/\b(?:mdd|depress\w*)\b|抑郁/i, '抑郁症状'],
+  [/\b(?:gad|anxiety)\b|焦虑/i, '焦虑症状'],
+  [/\b(?:chr[ -]fed|eating disorder\w*)\b|进食障碍/i, '进食障碍相关症状']
+];
+const TRIAL_DIRECTIONS = [
+  /\b(?:no statistically significant|no significant|did not differ|not statistically significant|nonsignificant)\b|无显著|未见显著|差异不显著/i,
+  /\b(?:greater (?:reductions?|improvements?)|lower symptoms?|fewer symptoms?|improved more|reduced symptoms?|symptoms? improved)\b|症状(?:明显|显著)?改善|症状(?:明显|显著)?减轻|症状(?:显著)?下降/i
+];
+
+function clinicalAbstractParts(sentences) {
+  let section = '';
+  return sentences.map(text => {
+    const heading = /^(background|objective[s]?|methods?|results?|conclusions?|背景|目的|方法|结果|结论)\s*[:：]/i.exec(text);
+    if (heading) section = heading[1].toLowerCase();
+    return { text, section };
+  });
+}
+
+function trialTimings(text) {
+  const numbers = { one: 1, two: 2, three: 3, four: 4, six: 6, eight: 8, twelve: 12 };
+  const units = { day: '天', week: '周', month: '个月', year: '年' };
+  const timings = text.matchAll(/\b(\d{1,3}|one|two|three|four|six|eight|twelve)[ -](days?|weeks?|months?|years?)\b|(?<!\d)(\d{1,3})\s*(天|周|个月|年)/gi);
+  return [...new Set(Array.from(timings, ([, n, unit, count, chinese]) => `${numbers[n?.toLowerCase()] || n || count}${chinese || units[unit.toLowerCase().replace(/s$/, '')]}`))];
+}
+
+function clinicalWritingEvidence(sentences) {
+  const parts = clinicalAbstractParts(sentences);
+  const method = parts.filter(({ section }) => !section || /^(?:methods?|方法)$/.test(section)).map(({ text }) => text);
+  const allocation = method.filter(text => TRIAL_ASSIGNMENT.test(text));
+  const comparators = WRITING_COMPARATORS.filter(([pattern]) => allocation.some(text => pattern.test(text))).map(([, label]) => label);
+  const comparatorQuote = allocation.find(text => WRITING_COMPARATORS.some(([pattern]) => pattern.test(text))) || '';
+  const sampleQuote = method.find(text => !TRIAL_ASSIGNMENT.test(text)
+    && /\b(?:\d{1,6}\s+(?:adults?|participants?|patients?|adolescents?)|(?:adults?|participants?|patients?|adolescents?)\s*\(\s*n\s*=\s*\d{1,6})\b|\d{1,6}\s*名(?:成人|患者|受试者|参与者)/i.test(text)) || '';
+  const sample = /\b(\d{1,6})\s+(?:adults?|participants?|patients?|adolescents?)|\bn\s*=\s*(\d{1,6})|(?<!\d)(\d{1,6})\s*名/.exec(sampleQuote.toLowerCase());
+  const population = /\badults?\b|成年人|成人/i.test(sampleQuote) ? '成人' : /\badolescents?\b|青少年/i.test(sampleQuote) ? '青少年' : '';
+  const intervention = [...new Set(allocation.filter(text => /\bintervention\b|干预/i.test(text)).flatMap(trialTimings))];
+  const assessments = method.filter(text => TRIAL_MEASUREMENT.test(text) && !TRIAL_ASSIGNMENT.test(text) && trialTimings(text).length);
+  const assessment = [...new Set(assessments.flatMap(trialTimings))];
+  const betweenGroups = /\b(?:between (?:the )?(?:\w+ )?(?:groups|arms)|than (?:the )?\w* ?(?:controls?|groups?|arms?)|relative to|compared (?:with|to)|versus|vs\.)|较对照|组间|相比/i;
+  const resultRows = parts.filter(({ section, text }) => /^(?:results?|结果)$/.test(section) || (!section && WRITING_RESULT.test(text)))
+    .flatMap(({ text }) => text.split(/,?\s+(?:but|whereas|while)\s+|[，；](?:但|而)/i)).filter(text =>
+      (betweenGroups.test(text) || /\b(?:the|both) groups showed no significant difference\b/i.test(text)) && WRITING_FACETS[1].cue.test(text));
+  const negative = resultRows.find(text => TRIAL_DIRECTIONS[0].test(text));
+  const favorable = resultRows.find(text => !EVIDENCE_UNCERTAIN.test(text) && TRIAL_DIRECTIONS[1].test(text));
+  const resultQuote = favorable || negative || '';
+  const outcomeLabels = resultQuote ? TRIAL_SYMPTOMS.filter(([pattern]) => pattern.test(resultQuote)).map(([, label]) => label) : [];
+  const nullLabels = negative ? TRIAL_SYMPTOMS.filter(([pattern]) => pattern.test(negative)).map(([, label]) => label) : [];
+  const resultSubject = favorable?.replace(/^results?\s*[:：]\s*/i, '').split(/\b(?:showed|had|experienced|reported|achieved)\b/i)[0] || '';
+  const armName = allocation.map(text => /\b([a-z][\w-]+) intervention\b/i.exec(text)?.[1]).find(Boolean);
+  const chatbotImprovement = Boolean(favorable && /\b(?:greater (?:reductions?|improvements?)|improved more)\b/i.test(favorable)
+    && (/^(?:the )?(?:chatbot users|chatbot (?:group|arm)|intervention (?:group|arm))\b/i.test(resultSubject)
+      || (armName && resultSubject.length < 100 && textIncludesTerm(resultSubject.toLowerCase(), armName.toLowerCase()))));
+  const randomized = method.some(text => /\brandomi[sz]ed\b|\brandomly assigned\b|随机/i.test(text));
+  const allianceQuote = parts.find(({ section, text }) => /^(?:methods?|方法)$/.test(section)
+    && /\bsecondary outcomes?\b|次要(?:结局|终点|指标)/i.test(text) && WRITING_FACETS[5].cue.test(text))?.text || '';
+  const findings = favorable && negative ? 'mixed' : favorable ? 'direction' : negative ? 'null' : '';
+  return { comparators, comparatorQuote, sampleQuote, sample: sample && (sample[1] || sample[2] || sample[3]), population,
+    intervention, assessment, assessmentQuote: assessments.join('\n'), resultQuote, outcomeLabels, nullLabels,
+    nullQuote: negative || '', chatbotImprovement, randomized, allianceQuote, findings };
+}
+
+function replacementAdvice(trial) {
+  const group = trial.comparators.join('、');
+  const timing = [trial.intervention.length && `干预 ${trial.intervention.join('、')}`,
+    trial.assessment.length && `在第 ${trial.assessment.join('、第 ')}评估`].filter(Boolean).join('，');
+  const outcomes = trial.outcomeLabels.join('、') || '症状指标';
+  const nullOutcomes = trial.nullLabels.join('、') || '摘要报告的其他症状指标';
+  const direction = trial.chatbotImprovement ? `写明${outcomes}在干预组改善更多` : `写明${outcomes}的组间变化方向`;
+  const reported = { direction, null: `写明${outcomes}的组间比较未达到统计显著`,
+    mixed: `${direction}，并单独交代${nullOutcomes}的组间差异未达到统计显著` }[trial.findings];
+  const direct = trial.comparators.includes('治疗师实施的心理治疗');
+  const remaining = direct ? '若要主张等效或替代，需核对预设等效或非劣效界值、效应区间、安全性与随访。'
+    : '替代能力需另行与治疗师实施的心理治疗直接比较，并评价持续疗效、安全性和脱落情况。';
+  return `先交代实际比较对象（${group}）${timing ? `及研究时间（${timing}）` : ''}，再${reported}。${remaining}${trial.allianceQuote ? '治疗联盟是次要结局，单独讨论。' : ''}`;
+}
 
 function writingKeywords(text) {
   const lower = text.normalize('NFKC').toLowerCase();
@@ -237,16 +314,15 @@ function analyzePaperWriting(item, targets) {
   const articleFacets = new Set(WRITING_FACETS.filter(facet => facet.cue.test(articleText)));
   const clinicalContext = DRAFT_AI_TERMS.some(term => draftMatchesGroup(articleText, [term]))
     && draftMatchesGroup(articleText, DRAFT_MENTAL_HEALTH_TERMS);
-  const documentsEffect = findings.some(sentence => WRITING_FACETS[1].cue.test(sentence)
-    && /\b(?:reduc\w*|improv\w*|benefit\w*)\b|下降|减少|改善/i.test(sentence)
-    && !EVIDENCE_UNCERTAIN.test(sentence));
+  const trial = clinicalContext ? clinicalWritingEvidence(abstractSentences) : null;
   const methodText = methods.join(' ');
-  const comparators = WRITING_COMPARATORS.filter(([pattern]) => pattern.test(methodText)).map(([, label]) => label);
-  const suggestsContrast = clinicalContext && documentsEffect && Boolean(comparators.length);
+  const comparators = trial?.comparators || [];
   const candidates = targets.map(target => {
     const overlap = [...target.terms].filter(term => articleTerms.has(term));
     const facets = target.facets.filter(facet => articleFacets.has(facet));
-    const replacement = suggestsContrast && draftMatchesGroup(target.text, [...DRAFT_AI_TERMS, ...DRAFT_MENTAL_HEALTH_TERMS])
+    const replacement = trial?.randomized && comparators.length && trial.findings
+      && (draftMatchesGroup(target.text, DRAFT_AI_TERMS) || /\bAI\b|人工智能/i.test(target.text))
+      && (draftMatchesGroup(target.text, DRAFT_MENTAL_HEALTH_TERMS) || /\b(?:human )?therapists?\b|心理治疗师/i.test(target.text))
       && (target.facets.includes(WRITING_FACETS[0]) || (WRITING_ABSOLUTE.test(target.text) && target.facets.includes(WRITING_FACETS[1])));
     const score = overlap.length + overlap.filter(term => titleTerms.has(term)).length * 2 + facets.length * 6 + (replacement ? 5 : 0);
     return { target, overlap, facets, replacement, score };
@@ -264,27 +340,22 @@ function analyzePaperWriting(item, targets) {
   const rankedFindings = findings.map(sentence => ({ sentence, score: evidenceScore(sentence) }))
     .sort((a, b) => Number(/^results?\s*[:：]/i.test(b.sentence)) * 4 + b.score
       - Number(/^results?\s*[:：]/i.test(a.sentence)) * 4 - a.score);
-  const quote = relation ? assessment.snippet : rankedFindings[0]?.sentence || assessment?.snippet || '';
+  const quote = match?.replacement ? trial.resultQuote : relation ? assessment.snippet : rankedFindings[0]?.sentence || assessment?.snippet || '';
   const matchedFindings = rankedFindings.filter(finding => finding.score > 0).map(finding => finding.sentence);
   const labels = match?.facets.map(facet => facet.label) || [];
   const basis = labels.length ? labels.join('、') : match?.overlap.slice(0, 4).join('、');
   const relevance = match?.replacement
-    ? '提供了可用于讨论“是否能替代专业治疗”的症状改善结果。'
+    ? `报告了${trial.outcomeLabels.join('、') || '症状指标'}的组间比较，可用于界定草稿中替代论点的证据范围。`
     : basis ? `和原文在「${basis}」上有重合。` : '检索主题有关，暂未定位到一条有明确文本重合的草稿观点。';
   const original = match?.target.text || '';
-  const dates = methodText.match(WRITING_FOLLOWUP)?.[0] || '';
-  const scope = [evidenceMaterialType(paper), studyIndicators(paper), dates ? `摘要中的时长线索：${dates}` : '',
-    comparators.length ? `摘要中的对照线索：${comparators.join('、')}` : ''].filter(Boolean).join(' · ');
-  const suggestion = (priority, action, advice) => ({ target: match?.target, relevance, priority, action, advice, quote, scope, relation });
+  const scope = [evidenceMaterialType(paper), studyIndicators(paper)].filter(Boolean).join(' · ');
+  const suggestion = (priority, action, advice) => ({ target: match?.target, relevance, priority, action, advice, quote, scope, relation,
+    trial: match?.replacement ? trial : null });
 
   if (!abstract) return suggestion(0, '先查原文', '查看全文的方法和结果后，再决定它适合支持哪条论点。');
   if (!match) return suggestion(0, '补充背景', '可作为延伸阅读。若要写进正文，先指出它与你的问题共享的研究对象或指标。');
+  if (match.replacement) return suggestion(5, '区分研究疗效与独立替代', replacementAdvice(trial));
   if (relation === 'counter') return suggestion(5, '加入反方证据', '在原句后呈现方向相反的结果，再比较两边的样本、测量指标与研究条件，解释结论适用的范围。');
-  if (match.replacement) {
-    const followUp = comparators.includes('治疗师实施的心理治疗') ? '再核对直接比较的终点、随访及安全结果。'
-      : '另起一句说明，独立替代能力需要与专业治疗直接比较，并考察更长随访。';
-    return suggestion(5, '区分研究疗效与独立替代', `在讨论替代能力时先承认该研究报告的症状改善，写明对照条件（${comparators.join('、')}）${dates ? `及摘要中的时长线索（${dates}）` : ''}。${followUp}`);
-  }
   if ((EXPLICIT_CAUSATION.test(original) || LONG_TERM_CUE.test(original)) && matchedFindings.some(sentence => STUDY_ASSOCIATION.test(sentence))) {
     return suggestion(5, '收窄因果或长期结论', '将原句改为「在该样本及观测时间内，研究报告了相关性」。核对哪些变量被随机分配，哪些是参与者自行选择的，再决定可以写到哪一步。');
   }
@@ -301,12 +372,12 @@ function draftRevisionPlan(items) {
   const byPassage = new Map();
   items.forEach(({ paper, writing }, index) => {
     if (!writing?.target || writing.priority < 3) return;
-    const key = writing.target.text;
+    const key = JSON.stringify([writing.target.paragraph, writing.target.text]);
     const current = byPassage.get(key);
     const existing = current && items[current.index];
-    if (!existing || existing.writing.priority < writing.priority
-      || (existing.writing.priority === writing.priority && existing.paper?.type === 'preprint'
-        && ['article', 'review', 'proceedings-article'].includes(paper?.type))) byPassage.set(key, { index });
+    const rank = item => item.writing.priority * 8 + (item.writing.trial?.comparators.includes('治疗师实施的心理治疗') ? 4 : 0)
+      + (['article', 'review', 'proceedings-article'].includes(item.paper?.type) ? 1 : 0);
+    if (!existing || rank(existing) < rank({ paper, writing })) byPassage.set(key, { index });
   });
   return [...byPassage.values()].sort((a, b) => items[b.index].writing.priority - items[a.index].writing.priority)
     .slice(0, 4).map(({ index }) => index);
@@ -319,9 +390,32 @@ function draftRevisionPlanMarkup(items) {
     ${plan.length ? `<ol>${plan.map(index => {
       const { writing, paper } = items[index];
       return `<li><strong>${escapeHTML(writing.action)}</strong><p>${escapeHTML(writing.advice)}</p>
-        <button class="card-button" type="button" data-revision-paper="${index}">查看证据 · ${escapeHTML(paper.title)}</button></li>`;
+        <button class="card-button" type="button" data-revision-paper="${index}">查看证据 · ${escapeHTML(paper.title)}</button>
+        ${items.map((item, other) => ({ ...item, other })).filter(({ writing: linked, other }) => other !== index
+          && linked?.target?.paragraph === writing.target.paragraph && linked?.target?.text === writing.target.text
+          && ['support', 'counter'].includes(linked.relation) && ['support', 'counter'].includes(writing.relation)
+          && linked.relation !== writing.relation).slice(0, 1).map(({ paper: opposing, other }) =>
+          `<button class="card-button" type="button" data-revision-paper="${other}">查看不同方向的结果 · ${escapeHTML(opposing.title)}</button>`).join('')}
+        </li>`;
     }).join('')}</ol>` : '<p>这批结果还不足以提出有证据的修改。每篇论文下方列出了它的相关性和可核查线索。</p>'}
   </section>`;
+}
+
+function clinicalWritingMarkup(trial) {
+  if (!trial) return '';
+  const rows = [
+    ['研究样本', trial.sample ? `${trial.sample} 名${trial.population || '参与者'}` : '', trial.sampleQuote],
+    ['对照组', trial.comparators.join('、'), trial.comparatorQuote],
+    ['干预时长', trial.intervention.join('、'), ''],
+    ['评估时点', trial.assessment.join('、'), trial.assessmentQuote],
+    ['结果指标', trial.outcomeLabels.join('、') || '摘要中的症状指标', ''],
+    ['结果方向', trial.chatbotImprovement ? '干预组改善更多' : '', ''],
+    ['未达到统计显著的结果', trial.findings === 'mixed' ? trial.nullLabels.join('、') || '见原句' : '', trial.nullQuote],
+    ['次要结局', trial.allianceQuote ? '治疗联盟' : '', trial.allianceQuote]
+  ].filter(([, value]) => value);
+  return `<dl class="evidence-identity">${rows.map(([label, value]) => `<dt>${label}</dt><dd>${escapeHTML(value)}</dd>`).join('')}</dl>
+    <details><summary>查看摘要中的研究条件</summary>${rows.filter(([, , quote]) => quote)
+      .map(([label, , quote]) => `<p><strong>${label}</strong></p><blockquote>${escapeHTML(quote)}</blockquote>`).join('')}</details>`;
 }
 
 function paperWritingMarkup(writing, index) {
@@ -333,6 +427,7 @@ function paperWritingMarkup(writing, index) {
       <blockquote>${escapeHTML(target.text)}</blockquote>
       <button class="card-button" type="button" data-revision-target="${index}">定位到稿件原句</button>` : ''}
     <p><strong>${escapeHTML(writing.action)}</strong> · ${escapeHTML(writing.advice)}</p>
+    ${clinicalWritingMarkup(writing.trial)}
     ${writing.scope ? `<p class="field-hint">${escapeHTML(writing.scope)}</p>` : ''}
   </section>`;
 }

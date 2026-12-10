@@ -176,6 +176,163 @@ function claimEvidenceMarkup(assessment) {
   </div>`;
 }
 
+const WRITING_FACETS = [
+  { label: '替代专业治疗', cue: /\b(?:replac\w*|substitut\w*|alternativ\w*|equivalen\w*|stand[ -]alone)\b|替代|取代|独立治疗|等效/i },
+  { label: '短期疗效与症状变化', cue: /\b(?:depress\w*|anxiety|symptoms?|efficacy|clinical outcomes?|mental health outcomes?|treat mental health)\b|抑郁|焦虑|症状|疗效/i },
+  { label: '不当回应和安全性', cue: /\b(?:stigma|bias|sycopha\w*|delusion\w*|harmful|unsafe|inappropriat\w*|hallucinat\w*|crisis|negative self[ -])|污名|偏见|迎合|幻觉|危机|有害|不当|负面自我/i },
+  { label: '个体差异与情境理解', cue: /\b(?:literacy|personaliz\w*|contextual understanding|individual differences|one[ -]size[ -]fits[ -]all|cultural bias)\b|数字素养|临床素养|个性化|个体差异|情境理解/i },
+  { label: '情感依赖与使用强度', cue: /\b(?:dependen\w*|reliance|reassurance[ -]seek\w*|problematic (?:ai )?(?:use|usage)|loneliness|overuse)\b|依赖|孤独感|安慰寻求|过度使用/i },
+  { label: '治疗联盟', cue: /\b(?:therapeutic alliance|working alliance|therapist[ -]client relationship)\b|治疗联盟|医患关系|治疗关系/i }
+];
+const WRITING_GENERIC = new Set('support important information specific major significant related associated effect effects available based higher lower test tests patients people influence provide model models chatbot chatbots data treatment improve changes 是否 具有 有关 通过 人们 支持 作用 得到 进行'.split(' '));
+const WRITING_RESULT = /\b(?:results?|findings?|conclusions?)\s*[:：]|\b(?:significantly|associated with|we (?:found|observed)|participants (?:reported|showed)|relative to|(?:showed|experienced) (?:greater|lower|higher|improved)|no significant)\b|结果[:：]|显著|结果显示|结果表明|研究发现|观察到/i;
+const WRITING_FOLLOWUP = /\b\d{1,3}[ -](?:days?|weeks?|months?|years?)\b|\b(?:one|two|three|four|six|eight|twelve)[ -](?:days?|weeks?|months?|years?)\b|\d{1,3}\s*(?:天|周|个月|年)/i;
+const WRITING_DESIGN = /\b(?:randomi[sz]\w*|meta-analysis|systematic review|cross-sectional|qualitative|observational|grounded theory|survey|semistructured interviews?)\b|随机|荟萃分析|系统综述|横断面|质性|观察性|问卷|访谈/i;
+const WRITING_ABSOLUTE = /\b(?:always|never|forever|in all cases|only way|all (?:patients|users)|impossible|inevitabl\w*)\b|永远|必然|唯一|所有患者|所有用户|一定会/i;
+const WRITING_SENTENCES = new Intl.Segmenter('en', { granularity: 'sentence' });
+const WRITING_CHINESE_WORDS = new Intl.Segmenter('zh', { granularity: 'word' });
+const WRITING_COMPARATORS = [
+  [/\bwait[ -]?list(?:ed)?\b|等待名单/i, '等待名单'],
+  [/\b(?:usual care|treatment as usual)\b|常规治疗/i, '常规治疗'],
+  [/\bplacebo\b|安慰剂/i, '安慰剂'],
+  [/\brules?[ -]based\b|基于规则/i, '基于规则的系统'],
+  [/\b(?:clinician|therapist|human)[ -](?:led|delivered) psychotherapy\b|真人治疗组|治疗师实施的心理治疗/i, '治疗师实施的心理治疗']
+];
+
+function writingKeywords(text) {
+  const lower = text.normalize('NFKC').toLowerCase();
+  const terms = lower.match(/[a-z]{3,}|\p{Script=Han}+/gu) || [];
+  return new Set(terms.flatMap(term => /\p{Script=Han}/u.test(term)
+    ? Array.from(WRITING_CHINESE_WORDS.segment(term), part => part.segment)
+    : [term.replace(/(?:[a-z]{4})s$/, match => match.slice(0, -1))])
+    .filter(term => term.length >= 2 && !DRAFT_STOP_WORDS.has(term) && !WRITING_GENERIC.has(term)));
+}
+
+function writingSentences(text) {
+  if (!text) return [];
+  return Array.from(WRITING_SENTENCES.segment(text), part => part.segment.trim()).filter(Boolean);
+}
+
+function draftWritingTargets(body, claim = '') {
+  const paragraphs = body.split(/\n[ \t\r]*\n+/).map(text => text.trim()).filter(Boolean);
+  const target = (text, paragraph, selected = false) => ({ text, paragraph, selected,
+    terms: writingKeywords(text), facets: WRITING_FACETS.filter(facet => facet.cue.test(text)) });
+  if (claim) return [target(claim, paragraphs.findIndex(text => text.includes(claim)) + 1, true)];
+  return paragraphs.flatMap((paragraph, index) => writingSentences(paragraph)
+    .filter(sentence => /[.!?。！？]$|\s(?:is|are|was|were|has|have|shows?|suggests?)\s|[是有]/i.test(sentence))
+    .filter(sentence => sentence.length <= 900 && writingKeywords(sentence).size >= 2)
+    .map(sentence => target(sentence, index + 1)));
+}
+
+function analyzePaperWriting(item, targets) {
+  const { paper } = item;
+  const abstract = paper.abstract || '';
+  const abstractSentences = writingSentences(abstract);
+  const findings = abstractSentences.filter(sentence => !EVIDENCE_PATTERNS.question.test(sentence)
+    && (WRITING_RESULT.test(sentence) || EVIDENCE_PATTERNS.conclusion.test(sentence)));
+  const methods = abstractSentences.filter(sentence => WRITING_DESIGN.test(sentence) || EVIDENCE_PATTERNS.method.test(sentence));
+  const articleText = `${paper.title}\n${abstract}`;
+  const titleTerms = writingKeywords(paper.title);
+  const articleTerms = writingKeywords(articleText);
+  const articleFacets = new Set(WRITING_FACETS.filter(facet => facet.cue.test(articleText)));
+  const clinicalContext = DRAFT_AI_TERMS.some(term => draftMatchesGroup(articleText, [term]))
+    && draftMatchesGroup(articleText, DRAFT_MENTAL_HEALTH_TERMS);
+  const documentsEffect = findings.some(sentence => WRITING_FACETS[1].cue.test(sentence)
+    && /\b(?:reduc\w*|improv\w*|benefit\w*)\b|下降|减少|改善/i.test(sentence)
+    && !EVIDENCE_UNCERTAIN.test(sentence));
+  const methodText = methods.join(' ');
+  const comparators = WRITING_COMPARATORS.filter(([pattern]) => pattern.test(methodText)).map(([, label]) => label);
+  const suggestsContrast = clinicalContext && documentsEffect && Boolean(comparators.length);
+  const candidates = targets.map(target => {
+    const overlap = [...target.terms].filter(term => articleTerms.has(term));
+    const facets = target.facets.filter(facet => articleFacets.has(facet));
+    const replacement = suggestsContrast && draftMatchesGroup(target.text, [...DRAFT_AI_TERMS, ...DRAFT_MENTAL_HEALTH_TERMS])
+      && (target.facets.includes(WRITING_FACETS[0]) || (WRITING_ABSOLUTE.test(target.text) && target.facets.includes(WRITING_FACETS[1])));
+    const score = overlap.length + overlap.filter(term => titleTerms.has(term)).length * 2 + facets.length * 6 + (replacement ? 5 : 0);
+    return { target, overlap, facets, replacement, score };
+  }).filter(match => match.score > 0 && (match.target.selected || match.facets.length || match.overlap.length >= 2 || match.replacement));
+  candidates.sort((a, b) => b.score - a.score);
+  const match = candidates[0];
+  const assessment = item.assessment || (match && abstract
+    ? assessClaimEvidence(match.target.text, { ...item, excerpts: item.excerpts || [] }) : null);
+  const relation = ['support', 'counter'].includes(assessment?.relation) ? assessment.relation : '';
+  const evidenceScore = sentence => {
+    const terms = writingKeywords(sentence);
+    return (match?.overlap.filter(term => terms.has(term)).length || 0)
+      + (match?.facets.filter(facet => facet.cue.test(sentence)).length || 0) * 4;
+  };
+  const rankedFindings = findings.map(sentence => ({ sentence, score: evidenceScore(sentence) }))
+    .sort((a, b) => b.score - a.score);
+  const quote = relation ? assessment.snippet : rankedFindings[0]?.sentence || assessment?.snippet || '';
+  const matchedFindings = rankedFindings.filter(finding => finding.score > 0).map(finding => finding.sentence);
+  const labels = match?.facets.map(facet => facet.label) || [];
+  const basis = labels.length ? labels.join('、') : match?.overlap.slice(0, 4).join('、');
+  const relevance = match?.replacement && !basis
+    ? '提供了可用于讨论“是否能替代专业治疗”的症状改善结果。'
+    : basis ? `和原文在「${basis}」上有重合。` : '检索主题有关，暂未定位到一条有明确文本重合的草稿观点。';
+  const original = match?.target.text || '';
+  const dates = methodText.match(WRITING_FOLLOWUP)?.[0] || '';
+  const scope = [evidenceMaterialType(paper), studyIndicators(paper), dates ? `摘要中的时长线索：${dates}` : '',
+    comparators.length ? `摘要中的对照线索：${comparators.join('、')}` : ''].filter(Boolean).join(' · ');
+  const suggestion = (priority, action, advice) => ({ target: match?.target, relevance, priority, action, advice, quote, scope, relation });
+
+  if (!abstract) return suggestion(0, '先查原文', '查看全文的方法和结果后，再决定它适合支持哪条论点。');
+  if (!match) return suggestion(0, '补充背景', '可作为延伸阅读。若要写进正文，先指出它与你的问题共享的研究对象或指标。');
+  if (relation === 'counter') return suggestion(5, '加入反方证据', '在原句后呈现方向相反的结果，再比较两边的样本、测量指标与研究条件，解释结论适用的范围。');
+  if (match.replacement) {
+    const followUp = comparators.includes('治疗师实施的心理治疗') ? '再核对直接比较的终点、随访及安全结果。'
+      : '另起一句说明，独立替代能力需要与专业治疗直接比较，并考察更长随访。';
+    return suggestion(5, '区分研究疗效与独立替代', `在讨论替代能力时先承认该研究报告的症状改善，写明对照条件（${comparators.join('、')}）${dates ? `及摘要中的时长线索（${dates}）` : ''}。${followUp}`);
+  }
+  if ((EXPLICIT_CAUSATION.test(original) || LONG_TERM_CUE.test(original)) && matchedFindings.some(sentence => STUDY_ASSOCIATION.test(sentence))) {
+    return suggestion(5, '收窄因果或长期结论', '将原句改为「在该样本及观测时间内，研究报告了相关性」。核对哪些变量被随机分配，哪些是参与者自行选择的，再决定可以写到哪一步。');
+  }
+  if (WRITING_ABSOLUTE.test(original) && matchedFindings.length) return suggestion(4, '限定结论的适用范围', '把绝对判断改为与当前证据范围一致的陈述，并补上研究对象、比较条件及观察时长。');
+  if (relation === 'support') return suggestion(4, '补强现有论点', '在对应句后用一句话交代研究对象、比较条件和结果指标，再引用这篇论文。原结论的措辞应覆盖相同的条件。');
+  if (matchedFindings.length && /\b(?:qualitative|interview\w*|grounded theory|simulation|simulated|vignettes?)\b|访谈|质性|情境模拟/i.test(methodText + ' ' + paper.title)) {
+    return suggestion(3, '补充机制或案例', '在原文后举一个研究实际观察到的案例，说明它可能如何发生。涉及发生率、疗效或普遍性的判断需另找对应设计的研究。');
+  }
+  if (matchedFindings.length) return suggestion(3, '补充可核查的研究结果', `在对应句后概述这篇论文实际测量的指标${comparators.length ? `及对照条件（${comparators.join('、')}）` : ''}。若你的原句还谈到其他人群、结果或时长，将这些主张单独列出并补证据。`);
+  return suggestion(1, '补充概念或研究范围', '可用于界定概念、说明研究范围或引出争议。要支撑原句中的具体效果，还需要有相同指标的结果证据。');
+}
+
+function draftRevisionPlan(items) {
+  const byPassage = new Map();
+  items.forEach(({ writing }, index) => {
+    if (!writing?.target || writing.priority < 3) return;
+    const key = writing.target.text;
+    const current = byPassage.get(key);
+    if (!current || items[current.index].writing.priority < writing.priority) byPassage.set(key, { index });
+  });
+  return [...byPassage.values()].sort((a, b) => items[b.index].writing.priority - items[a.index].writing.priority)
+    .slice(0, 4).map(({ index }) => index);
+}
+
+function draftRevisionPlanMarkup(items) {
+  if (!items.length) return '';
+  const plan = draftRevisionPlan(items);
+  return `<section class="evidence-assessment draft-revision-plan"><h3>写作修改方案</h3>
+    ${plan.length ? `<ol>${plan.map(index => {
+      const { writing, paper } = items[index];
+      return `<li><strong>${escapeHTML(writing.action)}</strong><p>${escapeHTML(writing.advice)}</p>
+        <button class="card-button" type="button" data-revision-paper="${index}">查看证据 · ${escapeHTML(paper.title)}</button></li>`;
+    }).join('')}</ol>` : '<p>这批结果还不足以提出有证据的修改。每篇论文下方列出了它的相关性和可核查线索。</p>'}
+  </section>`;
+}
+
+function paperWritingMarkup(writing, index) {
+  if (!writing) return '';
+  const target = writing.target;
+  return `<section class="evidence-panel draft-writing-card">
+    <p><strong>与你的稿件的关系</strong> · ${escapeHTML(writing.relevance)}</p>
+    ${target ? `<p><strong>${target.selected ? '选中的论点' : `稿件第 ${target.paragraph} 段`}</strong></p>
+      <blockquote>${escapeHTML(target.text)}</blockquote>
+      <button class="card-button" type="button" data-revision-target="${index}">定位到稿件原句</button>` : ''}
+    <p><strong>${escapeHTML(writing.action)}</strong> · ${escapeHTML(writing.advice)}</p>
+    ${writing.scope ? `<p class="field-hint">${escapeHTML(writing.scope)}</p>` : ''}
+  </section>`;
+}
+
 function evidencePaperLink(paper) {
   return safeUrl(paper.url) || safeUrl(paper.openalexUrl);
 }

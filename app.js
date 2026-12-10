@@ -93,6 +93,7 @@ const state = {
   screeningFilter: 'all',
   insightsRequestId: 0,
   draftRequestController: null,
+  papersModalController: null,
   modalRevision: 0,
   checkingSubscriptions: false
 };
@@ -377,7 +378,7 @@ function normalizePaper(raw) {
     .map(item => item.display_name)
     .filter(Boolean)
     .slice(0, 4);
-  const isConference = source.type === 'conference' || raw.type === 'proceedings-article';
+  const isConference = source.type === 'conference' || ['conference-paper', 'proceedings-article'].includes(raw.type);
   const doi = raw.doi ? raw.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '') : '';
   const accessOptions = [];
   const seenUrls = new Set();
@@ -417,6 +418,7 @@ function normalizePaper(raw) {
     date: raw.publication_date || '',
     source: source.display_name || '来源信息未提供',
     sourceType: source.type || '',
+    sourceIssns: Array.isArray(source.issn) ? source.issn : [],
     type: isConference ? 'proceedings-article' : (raw.type || 'other'),
     language: raw.language || '',
     doi,
@@ -816,6 +818,7 @@ function paperCard(paper, index) {
       </div>
       <div class="card-actions">
         <button class="card-button save-button${isPaperSaved(paper) ? ' saved' : ''}" type="button" data-action="save" data-paper-id="${escapeHTML(paper.id)}">${isPaperSaved(paper) ? '已收藏' : '收藏'}</button>
+        <button class="card-button" type="button" data-action="trail" data-paper-id="${escapeHTML(paper.id)}">查引用</button>
         <button class="card-button cite" type="button" data-action="cite" data-paper-id="${escapeHTML(paper.id)}">
           <svg viewBox="0 0 16 16" fill="none"><path d="M6.5 4C4 4.7 3 6.1 3 8.7V12h3.8V8.3H5.2c.1-1.5.8-2.3 2.2-2.8L6.5 4Zm6 0c-2.5.7-3.5 2.1-3.5 4.7V12h3.8V8.3h-1.6c.1-1.5.8-2.3 2.2-2.8l-.9-1.5Z" fill="currentColor"/></svg>引用</button>
         <button class="card-button" type="button" data-action="sources" data-paper-id="${escapeHTML(paper.id)}" title="查看出版商、开放知识库与其他备用入口">备用来源</button>
@@ -897,6 +900,8 @@ function findPaper(id) {
 function openModal(content, wide = false) {
   state.draftRequestController?.abort();
   state.draftRequestController = null;
+  state.papersModalController?.abort();
+  state.papersModalController = new AbortController();
   state.modalRevision += 1;
   state.lastFocusedElement = document.activeElement;
   els.modal.classList.toggle('modal-wide', wide);
@@ -910,6 +915,7 @@ function openModal(content, wide = false) {
 function closeModal() {
   state.draftRequestController?.abort();
   state.draftRequestController = null;
+  state.papersModalController?.abort();
   if (els.modalContent.querySelector('#draftAssistantForm')) els.modalContent.replaceChildren();
   state.modalRevision += 1;
   els.modalOverlay.hidden = true;
@@ -917,7 +923,7 @@ function closeModal() {
   state.lastFocusedElement?.focus();
 }
 
-function openDetail(paper) {
+function openDetail(paper, toolsView = '') {
   state.activePaper = paper;
   const concepts = paper.concepts.map(concept => `<span class="concept">${escapeHTML(concept)}</span>`).join('');
   const doiLink = paper.doi ? `<a href="https://doi.org/${encodeURIComponent(paper.doi)}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(paper.doi)}">${escapeHTML(paper.doi)}</a>` : '<strong>未提供</strong>';
@@ -943,7 +949,9 @@ function openDetail(paper) {
       <button class="card-button" type="button" data-modal-action="sources">全部访问方式</button>
       <button class="card-button" type="button" data-modal-action="cite">生成完整引用</button>
     </div>
+    <div class="paper-tools" data-detail-paper-tools></div>
   </div>`);
+  mountPaperTools(els.modalContent.querySelector('[data-detail-paper-tools]'), paper, { initial: toolsView });
 }
 
 function orderedAccessOptions(paper) {
@@ -1260,21 +1268,24 @@ function draftEvidence(papers, plan) {
 function renderDraftEvidence(items) {
   if (!items.length) return '<p>未找到文本明确匹配这些主题的论文。可试试中英文关键词，或只粘贴标题和摘要重新分析。</p>';
   return `<p class="field-hint">以下摘录来自公开摘要。它们提供可核查的线索，请结合研究对象、方法和原文判断是否支持你的论点。</p>
-    <div class="draft-evidence-list">${items.map(({ paper, focuses, excerpts, relatedOnly }) => {
+    <div class="draft-evidence-list">${items.map(({ paper, focuses, excerpts, relatedOnly, assessment }) => {
       const source = paper.url || paper.openalexUrl;
       return `<article class="draft-evidence">
         <h4>${escapeHTML(paper.title)}</h4>
         <p class="modal-meta">${escapeHTML(authorPreview(paper.authors))} · ${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</p>
         <p>${escapeHTML([typeNames[paper.type], ...focuses.map(focus => focus.label)].filter(Boolean).join(' · '))}</p>
         ${relatedOnly ? '<p class="field-hint">相关线索 · 仅匹配一个核心概念</p>' : ''}
-        ${excerpts.length ? excerpts.map(({ text, label }) => `<p><strong>${label}</strong></p><blockquote>${escapeHTML(text)}</blockquote>`).join('')
+        ${assessment ? claimEvidenceMarkup(assessment) : ''}
+        ${assessment?.snippet ? `<p><strong>可核对的摘要原句</strong></p><blockquote>${escapeHTML(assessment.snippet)}</blockquote>`
+          : excerpts.length ? excerpts.map(({ text, label }) => `<p><strong>${label}</strong></p><blockquote>${escapeHTML(text)}</blockquote>`).join('')
           : '<p>这一条目可作为检索线索，暂无可摘录的匹配摘要。</p>'}
         ${source ? `<a class="card-button" href="${escapeHTML(source)}" target="_blank" rel="noopener noreferrer">查看论文来源</a>` : ''}
+        <div class="paper-tools" data-draft-paper-tools></div>
       </article>`;
     }).join('')}</div>`;
 }
 
-async function analyzeDraft(draft, output, focusText = '') {
+async function analyzeDraft(draft, output, focusText = '', claim = '') {
   state.draftRequestController?.abort();
   const text = draft.trim();
   if (text.length > DRAFT_LIMIT) {
@@ -1282,16 +1293,18 @@ async function analyzeDraft(draft, output, focusText = '') {
     return;
   }
   const body = draftBody(text);
-  const topics = extractDraftTopics(body);
+  const topics = extractDraftTopics(claim || body);
   if (!topics.length) {
     output.textContent = '没有识别到可检索的主题。请粘贴中文或英文标题、摘要或正文。';
     return;
   }
   const controller = new AbortController();
   state.draftRequestController = controller;
-  const plan = draftSearchPlan(body, topics, focusText);
+  const searchContext = claim ? `${claim}\n${body.split(/\r?\n/, 1)[0].slice(0, 190)}` : body;
+  const plan = draftSearchPlan(searchContext, topics, focusText || claimFocusHint(claim));
   const listedQueries = plan.relatedQuery ? [...plan.queries, plan.relatedQuery] : plan.queries;
-  output.innerHTML = `<section class="draft-topics"><h3>相关话题</h3>
+  output.innerHTML = `${claim ? `<section class="draft-claim-preview"><h3>正在核查的论点</h3><blockquote>${escapeHTML(claim)}</blockquote><p class="field-hint">证据关系是按公开摘要和可识别的结果方向初判的。</p></section>` : ''}
+    <section class="draft-topics"><h3>相关话题</h3>
     <ul>${topics.map(topic => `<li>${escapeHTML(topic)}</li>`).join('')}</ul></section>
     <details class="actual-query"><summary>查看检索式</summary>${listedQueries.map(query => `<p>${query.label}<br><code>${escapeHTML(query.search)}</code></p>`).join('')}</details>
     <section><h3>研究观点与证据线索</h3><div data-draft-evidence aria-live="polite">正在按主题和论点检索…</div></section>`;
@@ -1315,8 +1328,16 @@ async function analyzeDraft(draft, output, focusText = '') {
         partial = true;
       }
     }
+    if (claim) {
+      const order = { support: 0, counter: 0, insufficient: 1, background: 2 };
+      items = items.map(item => ({ ...item, assessment: assessClaimEvidence(claim, item) }))
+        .sort((a, b) => order[a.assessment.relation] - order[b.assessment.relation]);
+    }
     evidence.innerHTML = (partial ? '<p>部分检索未完成，目前展示已返回的结果。</p>' : '')
       + renderDraftEvidence(items);
+    evidence.querySelectorAll?.('[data-draft-paper-tools]').forEach((host, index) => {
+      mountPaperTools(host, items[index].paper, { claim, assessment: items[index].assessment });
+    });
   } catch (error) {
     if (!controller.signal.aborted) evidence.textContent = error.message || '暂时无法检索，请稍后再试。';
   } finally {
@@ -1331,6 +1352,10 @@ function openDraftAssistant() {
     <form id="draftAssistantForm" class="field">
       <label for="draftText">论文标题、摘要或正文</label>
       <textarea id="draftText" maxlength="${DRAFT_LIMIT}" placeholder="粘贴中文或英文论文，建议先试标题和摘要" aria-describedby="draftPrivacy" required></textarea>
+      <div class="evidence-actions">
+        <button class="card-button" type="button" id="findSelectedClaim">选中一句查证据</button>
+        <span class="field-hint" id="draftClaimStatus" role="status">在原文中选中要核查的论点。</span>
+      </div>
       <div class="input-wrap key-input-wrap modal-section">
         <input id="draftFocus" type="text" maxlength="100" aria-label="优先查找的论点或关键词" placeholder="选填 · 优先查找的关键词，如 emotional dependence">
       </div>
@@ -1340,11 +1365,14 @@ function openDraftAssistant() {
       </div>
       <p class="field-hint" id="draftFileStatus" role="status"></p>
     </form>
+    <details class="draft-outline" id="draftOutline"><summary>写作提纲</summary><div class="writing-outline"></div></details>
     <div id="draftOutput" class="draft-output" aria-live="polite"></div>
   </div>`, true);
   const input = document.getElementById('draftText');
   const output = document.getElementById('draftOutput');
   const fileStatus = document.getElementById('draftFileStatus');
+  const claimStatus = document.getElementById('draftClaimStatus');
+  const draftOutline = document.getElementById('draftOutline');
   const revision = state.modalRevision;
   let fileRead = 0;
   const clearResults = () => {
@@ -1357,6 +1385,19 @@ function openDraftAssistant() {
     clearResults();
   });
   document.getElementById('draftFocus').addEventListener('input', clearResults);
+  document.getElementById('findSelectedClaim').addEventListener('click', async () => {
+    const claim = input.value.slice(input.selectionStart, input.selectionEnd).trim();
+    if (claim.length < 6 || claim.length > 600) {
+      claimStatus.textContent = '请选中一条完整论点，长度为 6 至 600 字符。';
+      input.focus();
+      return;
+    }
+    claimStatus.textContent = '已选中论点。';
+    await analyzeDraft(input.value, output, document.getElementById('draftFocus').value, claim);
+  });
+  draftOutline.addEventListener('toggle', () => {
+    if (draftOutline.open) renderWritingOutline(draftOutline.querySelector('.writing-outline'));
+  });
   document.getElementById('draftFile').addEventListener('change', async event => {
     const file = event.target.files[0];
     event.target.value = '';
@@ -2031,7 +2072,7 @@ function openLibrary() {
     <p class="modal-eyebrow">MY RESEARCH · 个人研究空间</p>
     <h2 id="modalTitle">文献库与检索提醒</h2>
     <p class="citation-intro">论文、笔记和订阅仅保存在当前浏览器。提醒在网页打开或手动检查时更新，不是邮件或后台推送。</p>
-    <div class="library-toolbar"><label class="screening-filter" for="screeningFilter">初筛筛选 <select id="screeningFilter">${filterOptions}</select></label><div><button class="card-button" type="button" data-modal-action="export-library-csv">初筛 CSV</button><button class="card-button" type="button" data-modal-action="export-library-bibtex">批量 BibTeX</button><button class="card-button" type="button" data-modal-action="export-library-gbt">批量 GB/T</button></div></div>
+    <div class="library-toolbar"><button class="card-button" type="button" data-modal-action="writing-outline">写作提纲</button><label class="screening-filter" for="screeningFilter">初筛筛选 <select id="screeningFilter">${filterOptions}</select></label><div><button class="card-button" type="button" data-modal-action="export-library-csv">初筛 CSV</button><button class="card-button" type="button" data-modal-action="export-library-bibtex">批量 BibTeX</button><button class="card-button" type="button" data-modal-action="export-library-gbt">批量 GB/T</button></div></div>
     <div class="library-list">${libraryHtml}</div>
     <section class="subscriptions"><div class="insight-heading"><h3>订阅与新论文</h3><button class="card-button" type="button" data-modal-action="check-subscriptions">立即检查</button></div>${subscriptionsHtml}</section>
   </div>`, true);
@@ -2112,10 +2153,10 @@ els.results.addEventListener('click', event => {
   const button = event.target.closest('[data-action]');
   if (!button) return;
   const action = button.dataset.action;
-  if (['detail', 'cite', 'sources', 'save'].includes(action)) {
+  if (['detail', 'trail', 'cite', 'sources', 'save'].includes(action)) {
     const paper = findPaper(button.dataset.paperId);
     if (!paper) return;
-    if (action === 'detail') openDetail(paper);
+    if (action === 'detail' || action === 'trail') openDetail(paper, action);
     else if (action === 'cite') openCitation(paper);
     else if (action === 'save') toggleLibrary(paper);
     else openSources(paper);
@@ -2196,6 +2237,9 @@ els.modalContent.addEventListener('click', async event => {
   const action = button.dataset.modalAction;
   const libraryPaper = key => state.library.find(paper => paperKey(paper) === key);
   switch (action) {
+    case 'writing-outline':
+      openWritingOutline();
+      break;
     case 'openalex-settings':
       openAlexSettings();
       break;

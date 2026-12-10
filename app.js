@@ -1346,7 +1346,8 @@ async function analyzeDraft(draft, output, focusText = '', claim = '') {
     evidence.querySelectorAll?.('[data-draft-paper-tools]').forEach((host, index) => {
       const { paper, assessment, writing } = items[index];
       mountPaperTools(host, paper, { claim: claim || writing.target?.text || '', assessment: {
-        ...assessment, snippet: ['support', 'counter'].includes(assessment?.relation) ? assessment.snippet
+        ...assessment, relation: assessment?.relation || writing.relation,
+        snippet: ['support', 'counter'].includes(assessment?.relation) ? assessment.snippet
           : writing.quote || assessment?.snippet || items[index].excerpts[0]?.text,
         reason: [assessment?.reason, writing.advice].filter(Boolean).join(' ')
       } });

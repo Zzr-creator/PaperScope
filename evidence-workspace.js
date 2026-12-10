@@ -58,6 +58,8 @@ function studyIndicators(paper) {
   if (/\bscoping review\b|范围综述/i.test(text)) return '范围综述';
   if (/\brandomi[sz]ed (?:controlled )?(?:trial|experiment)\b|随机对照试验/i.test(text)) return '随机试验线索';
   if (/\bqualitative (?:study|analysis|research)\b|\bgrounded theory\b|质性研究|扎根理论/i.test(text)) return '质性研究线索';
+  if (/\b(?:difference[ -]in[ -]differences|regression discontinuity|quasi-experiment\w*)\b|双重差分|断点回归|准实验/i.test(text)) return '准实验分析线索';
+  if (/\b(?:archival research|archival sources|historical archives?|primary archival records?)\b|档案研究|档案史料|原始档案/i.test(text)) return '档案研究线索';
   if (/\bcross-sectional\b|横断面/i.test(text)) return '横断面研究线索';
   if (/\blongitudinal\b|纵向研究/i.test(text)) return '纵向研究线索';
   if (/\b(?:replication (?:study|attempt)|reproduction study|direct replication)\b|复现研究/i.test(paper.title)) return '复现研究线索';
@@ -293,7 +295,7 @@ function writingSentences(text) {
 function draftWritingTargets(body, claim = '') {
   const paragraphs = body.split(/\n[ \t\r]*\n+/).map(text => text.trim()).filter(Boolean);
   const target = (text, paragraph, selected = false) => ({ text, paragraph, selected,
-    terms: writingKeywords(text), facets: WRITING_FACETS.filter(facet => facet.cue.test(text)) });
+    terms: writingKeywords(text), facets: WRITING_FACETS.filter(facet => facet.cue.test(text)), groups: draftDomainConceptPair(text) || [] });
   if (claim) return [target(claim, paragraphs.findIndex(text => text.includes(claim)) + 1, true)];
   return paragraphs.flatMap((paragraph, index) => writingSentences(paragraph)
     .filter(sentence => /[.!?。！？]$|\s(?:is|are|was|were|has|have|shows?|suggests?)\s|[是有]/i.test(sentence))
@@ -320,13 +322,18 @@ function analyzePaperWriting(item, targets) {
   const candidates = targets.map(target => {
     const overlap = [...target.terms].filter(term => articleTerms.has(term));
     const facets = target.facets.filter(facet => articleFacets.has(facet));
+    const matchedGroups = target.groups.filter(group => draftMatchesGroup(articleText, group));
+    const fullDomainMatch = target.groups.length > 0 && matchedGroups.length === target.groups.length;
     const replacement = trial?.randomized && comparators.length && trial.findings
       && (draftMatchesGroup(target.text, DRAFT_AI_TERMS) || /\bAI\b|人工智能/i.test(target.text))
       && (draftMatchesGroup(target.text, DRAFT_MENTAL_HEALTH_TERMS) || /\b(?:human )?therapists?\b|心理治疗师/i.test(target.text))
       && (target.facets.includes(WRITING_FACETS[0]) || (WRITING_ABSOLUTE.test(target.text) && target.facets.includes(WRITING_FACETS[1])));
-    const score = overlap.length + overlap.filter(term => titleTerms.has(term)).length * 2 + facets.length * 6 + (replacement ? 5 : 0);
-    return { target, overlap, facets, replacement, score };
-  }).filter(match => match.score > 0 && (match.target.selected || match.facets.length || match.overlap.length >= 2 || match.replacement));
+    const score = overlap.length + overlap.filter(term => titleTerms.has(term)).length * 2 + facets.length * 6
+      + matchedGroups.length * 4 + (fullDomainMatch ? 8 : 0) + (replacement ? 5 : 0);
+    return { target, overlap, facets, replacement, score, matchedGroups, fullDomainMatch };
+  }).filter(match => match.score > 0 && (match.target.selected || match.facets.length || match.fullDomainMatch
+    || (match.target.groups.length > 2 && match.target.groups.slice(0, 2).every(group => match.matchedGroups.includes(group)))
+    || match.overlap.length >= 2 || match.replacement));
   candidates.sort((a, b) => b.score - a.score);
   const match = candidates[0];
   const assessment = item.assessment || (match && abstract
@@ -335,7 +342,8 @@ function analyzePaperWriting(item, targets) {
   const evidenceScore = sentence => {
     const terms = writingKeywords(sentence);
     return (match?.overlap.filter(term => terms.has(term)).length || 0)
-      + (match?.facets.filter(facet => facet.cue.test(sentence)).length || 0) * 4;
+      + (match?.facets.filter(facet => facet.cue.test(sentence)).length || 0) * 4
+      + (match?.matchedGroups.filter(group => draftMatchesGroup(sentence, group)).length || 0) * 3;
   };
   const rankedFindings = findings.map(sentence => ({ sentence, score: evidenceScore(sentence) }))
     .sort((a, b) => Number(/^results?\s*[:：]/i.test(b.sentence)) * 4 + b.score
@@ -343,7 +351,8 @@ function analyzePaperWriting(item, targets) {
   const quote = match?.replacement ? trial.resultQuote : relation ? assessment.snippet : rankedFindings[0]?.sentence || assessment?.snippet || '';
   const matchedFindings = rankedFindings.filter(finding => finding.score > 0).map(finding => finding.sentence);
   const labels = match?.facets.map(facet => facet.label) || [];
-  const basis = labels.length ? labels.join('、') : match?.overlap.slice(0, 4).join('、');
+  const domainTerms = match?.fullDomainMatch ? match.matchedGroups.map(group => group.find(term => draftMatchesGroup(match.target.text, [term]))?.replace(/\*$/, '')) : [];
+  const basis = domainTerms.length ? domainTerms.filter(Boolean).join('、') : labels.length ? labels.join('、') : match?.overlap.slice(0, 4).join('、');
   const relevance = match?.replacement
     ? `报告了${trial.outcomeLabels.join('、') || '症状指标'}的组间比较，可用于界定草稿中替代论点的证据范围。`
     : basis ? `和原文在「${basis}」上有重合。` : '检索主题有关，暂未定位到一条有明确文本重合的草稿观点。';
@@ -354,8 +363,17 @@ function analyzePaperWriting(item, targets) {
 
   if (!abstract) return suggestion(0, '先查原文', '查看全文的方法和结果后，再决定它适合支持哪条论点。');
   if (!match) return suggestion(0, '补充背景', '可作为延伸阅读。若要写进正文，先指出它与你的问题共享的研究对象或指标。');
+  if (match.target.groups[2] && !match.matchedGroups.includes(match.target.groups[2])) {
+    return suggestion(1, '核对研究范围', '当前摘要只覆盖部分问题。先查全文确认是否研究了原句指定的人群、材料或结果，再决定能否使用这项证据。');
+  }
   if (match.replacement) return suggestion(5, '区分研究疗效与独立替代', replacementAdvice(trial));
   if (relation === 'counter') return suggestion(5, '加入反方证据', '在原句后呈现方向相反的结果，再比较两边的样本、测量指标与研究条件，解释结论适用的范围。');
+  if (matchedFindings.length && studyIndicators(paper) === '档案研究线索') {
+    return suggestion(3, '补充史料与解释', '说明作者使用了哪些档案、所处时期和地点，再交代史料如何支持这条解释。概括到其他社群或时期前，补充相应史料。');
+  }
+  if (matchedFindings.length && EXPLICIT_CAUSATION.test(original) && studyIndicators(paper) === '准实验分析线索') {
+    return suggestion(4, '核对准实验的识别条件', '先写明研究实际比较的样本、时间和结果指标，再核对平行趋势、断点连续性等与该设计对应的识别条件。把结论限定在研究可识别的范围。');
+  }
   if ((EXPLICIT_CAUSATION.test(original) || LONG_TERM_CUE.test(original)) && matchedFindings.some(sentence => STUDY_ASSOCIATION.test(sentence))) {
     return suggestion(5, '收窄因果或长期结论', '将原句改为「在该样本及观测时间内，研究报告了相关性」。核对哪些变量被随机分配，哪些是参与者自行选择的，再决定可以写到哪一步。');
   }

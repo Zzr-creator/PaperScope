@@ -17,7 +17,7 @@ const languageNames = {
 const typeNames = {
   article: '期刊论文', review: '综述', preprint: '预印本', 'book-chapter': '图书章节',
   book: '图书', dissertation: '学位论文', editorial: '社论', letter: '通讯', report: '报告',
-  'proceedings-article': '会议论文', other: '研究文献'
+  'conference-paper': '会议论文', 'proceedings-article': '会议论文', other: '研究文献'
 };
 const STORAGE_KEYS = {
   library: 'paperscope.library.v1',
@@ -30,7 +30,15 @@ const SEARCH_URL_FIELDS = {
 const SEARCH_URL_FLAGS = ['openAccess', 'expandTerms'];
 const SCREENING_LABELS = { pending: '待筛', included: '纳入', excluded: '排除', uncertain: '待确认' };
 const DRAFT_LIMIT = 50000;
-const DRAFT_STOP_WORDS = new Set(`about across after also among and are because been before being between both can could during each findings for from have however how into its may more most new nor not of on one only other our over paper research results should some study studies than that the their them then there these they this those through two under upon use used using was were what when where which while who will with within would you your 摘要 关键词 本文 文章 论文 研究 结果 发现 表明 分析 影响 提出 通过 以及 进行 如何 可以 认为 可能 相关 不同 我们 结论 讨论`.split(' '));
+const DRAFT_STOP_WORDS = new Set(`about across after also among and are because been before being between both can could during each findings for from have however how into its may more most new nor not of on one only other our over paper research results should some study studies than that the their them then there these they this those through two under upon use used using was were what when where which while who will with within would you your mental artificial intelligence 摘要 关键词 本文 文章 论文 研究 结果 发现 表明 分析 影响 提出 通过 以及 进行 如何 可以 认为 可能 相关 不同 我们 结论 讨论`.split(' '));
+const DRAFT_WORK_TYPES = ['article', 'review', 'conference-paper', 'preprint', 'book-chapter'];
+const DRAFT_AI_TERMS = ['large language model*', 'chatbot*', 'generative ai', 'llm*', '生成式人工智能', '大语言模型', '聊天机器人'];
+const DRAFT_MENTAL_HEALTH_TERMS = ['psychotherap*', 'mental health', 'psychological support', '心理治疗', '心理健康', '心理咨询'];
+const DRAFT_MENTAL_HEALTH_FOCUSES = [
+  { label: '安全、偏见与回应质量', terms: ['stigma', 'ethical standards', 'sycophan*', 'safety', '安全', '偏见', '迎合'], cue: /sycophan|flatter|bias|hallucinat|stigma|safety|ethic|crisis|迎合|偏见|幻觉|安全|伦理|危机/i },
+  { label: '情感依赖与自主性', terms: ['emotional dependen*', 'problematic use', 'overreliance', '依赖', '自主性'], cue: /dependen|reliance|\bagency\b|autonomy|overuse|long.term|依赖|自主|主体性/i },
+  { label: '疗效与临床比较', terms: ['randomi?ed', 'clinical trial', '随机', '临床试验'], cue: /effective|efficacy|symptom|treat|therap|疗效|效果|症状|治疗/i }
+];
 const TOPIC_EXPANSIONS = [
   { keys: ['artificial intelligence', '人工智能', 'ai'], terms: ['artificial intelligence', '人工智能', 'AI'] },
   { keys: ['psychotherapy', 'psychological intervention', 'psychological treatment', '心理治疗', '心理干预', '心理咨询'], terms: ['psychotherapy', 'psychological intervention', 'psychological treatment', 'psychological counseling', 'psychological counselling', '心理治疗', '心理干预', '心理咨询'] },
@@ -1117,34 +1125,120 @@ function extractDraftTopics(draft) {
   return topics;
 }
 
-function draftEvidence(papers, topics) {
-  return papers.map(paper => {
-    const match = text => topics.filter(topic => textIncludesTerm(text.toLocaleLowerCase(), topic)).length;
-    const titleMatches = match(paper.title);
-    const abstractMatches = match(paper.abstract);
-    const fields = extractAbstractEvidence(paper);
-    const excerpts = ['conclusion', 'limitation'].filter(field => fields[field]).map(field => ({
-      ...fields[field], label: EVIDENCE_LABELS[field]
-    }));
-    if (!excerpts.length) {
-      const relevant = abstractSentences(paper).map(sentence => ({ text: sentence, count: match(sentence) }))
-        .sort((a, b) => b.count - a.count)[0];
-      if (relevant?.count) excerpts.push({ text: relevant.text, label: '相关摘要原句' });
-    }
-    return { paper, excerpts, score: titleMatches * 2 + abstractMatches };
-  }).filter(item => item.score > 0)
-    .sort((a, b) => b.score - a.score || Number(Boolean(b.excerpts.length)) - Number(Boolean(a.excerpts.length)))
-    .slice(0, 6);
+function draftBody(draft) {
+  const beforeReferences = draft.split(/^\s*(?:#{1,6}\s*)?(?:references|works cited|bibliography|参考文献)\s*[:：]?\s*$/im)[0];
+  const memo = beforeReferences.match(/^\s*(?:#{1,6}\s*)?(?:writer[’']s memo|写作备忘录)\s*$/im);
+  if (!memo) return beforeReferences;
+  const afterMemo = beforeReferences.slice(memo.index + memo[0].length);
+  const body = afterMemo.split(/(?:\r?\n[ \t]*){4,}(?=\S)/);
+  return body.length > 1 ? body.slice(1).join('\n\n') : beforeReferences;
+}
+
+function draftMatchesGroup(text, terms) {
+  const normalized = text.normalize('NFKC').toLowerCase();
+  return terms.some(term => {
+    if (term === 'randomi?ed') return /\brandomi[sz]ed\b/.test(normalized);
+    if (!term.endsWith('*')) return textIncludesTerm(normalized, term);
+    const prefix = term.slice(0, -1);
+    return new RegExp(`\\b${prefix}`).test(normalized);
+  });
+}
+
+function draftSearchPlan(text, topics, focusText) {
+  const focusTerms = getTopicSegments(focusText).map(term => term.normalize('NFKC').toLowerCase()
+    .replace(/[^\p{L}\p{N} -]/gu, '').trim()).filter(term => term.length > 1 && term.length <= 42).slice(0, 2);
+  const mentalHealth = draftMatchesGroup(text, DRAFT_MENTAL_HEALTH_TERMS)
+    && (draftMatchesGroup(text, DRAFT_AI_TERMS) || /\bartificial intelligence\b|人工智能/.test(text.toLowerCase()));
+  const groups = mentalHealth
+    ? [DRAFT_MENTAL_HEALTH_TERMS, DRAFT_AI_TERMS]
+    : [topics.slice(0, 1), topics.slice(1)].filter(group => group.length);
+  const generative = mentalHealth && /generative\s+ai|large language models?|\bllms?\b|生成式|大语言模型/i.test(text);
+  const focuses = mentalHealth ? DRAFT_MENTAL_HEALTH_FOCUSES.filter(item => item.cue.test(text)) : [];
+  if (focusTerms.length) focuses.unshift({ label: '你指定的论点', terms: focusTerms });
+  const selectedFocuses = focuses.slice(0, 3);
+  const usesChinese = /\p{Script=Han}/u.test(text);
+  const queryTerms = (terms, limit, includeChinese) => {
+    const english = terms.filter(term => !/\p{Script=Han}/u.test(term));
+    const chinese = terms.filter(term => /\p{Script=Han}/u.test(term));
+    return (usesChinese && includeChinese ? [...chinese.slice(0, 1), ...english, ...chinese.slice(1)] : [...english, ...chinese]).slice(0, limit);
+  };
+  const makeQuery = (label, searchGroups, perPage) => {
+    const search = searchGroups.map(group => buildGroupClause(group)).join(' AND ');
+    const field = /[*?]/.test(search) ? 'title_and_abstract.search.exact' : 'title_and_abstract.search';
+    const filters = [`type:${DRAFT_WORK_TYPES.join('|')}`, `${field}:${search}`];
+    if (generative) filters.push('from_publication_date:2022-11-30');
+    const params = new URLSearchParams({ per_page: String(perPage), filter: filters.join(',') });
+    return { label, search, url: `${API_BASE}?${params}` };
+  };
+  const queries = [makeQuery('核心主题', groups.map(group => queryTerms(group, 3, true)), 30)];
+  selectedFocuses.forEach(focus => {
+    const core = groups.map(group => queryTerms(group, 2, true));
+    queries.push(makeQuery(focus.label, [...core, queryTerms(focus.terms, 2, false)], 18));
+  });
+  return { groups, focuses: selectedFocuses, queries, generative };
+}
+
+function draftExcerpts(paper, terms) {
+  const sentences = abstractSentences(paper);
+  const isPurpose = sentence => /\b(?:aims?|objectives?|purpose)\s+(?:(?:of this (?:study|review|paper)|was|is|were|are)\s+)*to\b|^(?:objective[s]?|aim[s]?)\s*:|研究(?:目的|旨在)|本文旨在/i.test(sentence);
+  const isLimitation = sentence => /\b(?:limitations? (?:of (?:this|our)|is|are|was|were|include)|limited by|future (?:research|work)|larger (?:clinical )?samples (?:are|is) needed)\b|(?:本研究|该研究).{0,8}局限|未来研究/i.test(sentence);
+  const score = sentence => terms.filter(group => draftMatchesGroup(sentence, group)).length;
+  const ranked = [...sentences].sort((a, b) => score(b) - score(a));
+  const conclusion = ranked.find(sentence => !isPurpose(sentence)
+    && (EVIDENCE_PATTERNS.conclusion.test(sentence) || /^(?:results|findings|conclusions?)\s*[:：]/i.test(sentence)));
+  const limitation = ranked.find(sentence => sentence !== conclusion && !isPurpose(sentence) && isLimitation(sentence));
+  const excerpts = [];
+  if (conclusion) excerpts.push({ text: conclusion, label: EVIDENCE_LABELS.conclusion });
+  if (limitation) excerpts.push({ text: limitation, label: EVIDENCE_LABELS.limitation });
+  if (!excerpts.length && ranked.length && score(ranked[0])) {
+    excerpts.push({ text: ranked[0], label: '相关摘要原句' });
+  }
+  return excerpts;
+}
+
+function draftEvidence(papers, plan) {
+  const ranked = [];
+  for (const paper of papers) {
+    const text = `${paper.title}\n${paper.abstract}`;
+    const type = paper.type === 'proceedings-article' ? 'conference-paper' : paper.type;
+    if (!DRAFT_WORK_TYPES.includes(type) || !plan.groups.every(group => draftMatchesGroup(text, group))) continue;
+    if (/^(?:(?:a |an )?letter (?:to the editor|about|regarding|in response to)|response to (?:the |a )?letters?\b|(?:editorial|correction|erratum|retraction)\s*:)/i.test(paper.title)) continue;
+    const focuses = plan.focuses.filter(focus => draftMatchesGroup(text, focus.terms));
+    const titleFocuses = focuses.filter(focus => draftMatchesGroup(paper.title, focus.terms));
+    const titleHits = plan.groups.filter(group => draftMatchesGroup(paper.title, group)).length;
+    const excerpts = draftExcerpts(paper, [...plan.groups, ...focuses.map(focus => focus.terms)]);
+    const studyDesign = /\brandomi[sz]ed\b|\bsystematic review\b|\bmeta-analysis\b|随机对照|系统综述|荟萃分析/i.test(text);
+    const sourceScore = ['journal', 'conference'].includes(paper.sourceType) ? 2 : 0;
+    const generativeMatch = plan.generative && /generative\s+ai|large language models?|\bllms?\b|chatgpt|生成式|大语言模型/i.test(text);
+    const score = titleHits * 4 + focuses.length * 3 + titleFocuses.length * 5 + excerpts.length * 2
+      + sourceScore + (studyDesign ? 3 : 0) + (generativeMatch ? 6 : 0);
+    ranked.push({ paper, focuses, excerpts, score });
+  }
+  ranked.sort((a, b) => b.score - a.score);
+  const ids = new Set();
+  const titles = new Set();
+  const unique = ranked.filter(({ paper }) => {
+    const key = paperKey(paper);
+    const title = normalizeTitle(paper.title);
+    if (ids.has(key) || titles.has(title)) return false;
+    ids.add(key);
+    titles.add(title);
+    return true;
+  });
+  const byFocus = plan.focuses.map(focus => unique.filter(item => item.focuses.includes(focus) && item.excerpts.length).slice(0, 2));
+  const matchingFocus = [0, 1].flatMap(index => byFocus.map(items => items[index]).filter(Boolean));
+  return [...new Set([...matchingFocus, ...unique])].slice(0, 8);
 }
 
 function renderDraftEvidence(items) {
   if (!items.length) return '<p>未找到文本明确匹配这些主题的论文。可试试中英文关键词，或只粘贴标题和摘要重新分析。</p>';
   return `<p class="field-hint">以下摘录来自公开摘要。它们提供可核查的线索，请结合研究对象、方法和原文判断是否支持你的论点。</p>
-    <div class="draft-evidence-list">${items.map(({ paper, excerpts }) => {
+    <div class="draft-evidence-list">${items.map(({ paper, focuses, excerpts }) => {
       const source = paper.url || paper.openalexUrl;
       return `<article class="draft-evidence">
         <h4>${escapeHTML(paper.title)}</h4>
         <p class="modal-meta">${escapeHTML(authorPreview(paper.authors))} · ${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</p>
+        <p>${escapeHTML([typeNames[paper.type], ...focuses.map(focus => focus.label)].filter(Boolean).join(' · '))}</p>
         ${excerpts.length ? excerpts.map(({ text, label }) => `<p><strong>${label}</strong></p><blockquote>${escapeHTML(text)}</blockquote>`).join('')
           : '<p>这一条目可作为检索线索，暂无可摘录的匹配摘要。</p>'}
         ${source ? `<a class="card-button" href="${escapeHTML(source)}" target="_blank" rel="noopener noreferrer">查看论文来源</a>` : ''}
@@ -1152,29 +1246,36 @@ function renderDraftEvidence(items) {
     }).join('')}</div>`;
 }
 
-async function analyzeDraft(draft, output) {
+async function analyzeDraft(draft, output, focusText = '') {
   state.draftRequestController?.abort();
   const text = draft.trim();
   if (text.length > DRAFT_LIMIT) {
     output.textContent = '正文超过 50,000 字符。请粘贴标题、摘要或要补充证据的章节。';
     return;
   }
-  const topics = extractDraftTopics(text);
+  const body = draftBody(text);
+  const topics = extractDraftTopics(body);
   if (!topics.length) {
     output.textContent = '没有识别到可检索的主题。请粘贴中文或英文标题、摘要或正文。';
     return;
   }
   const controller = new AbortController();
   state.draftRequestController = controller;
+  const plan = draftSearchPlan(body, topics, focusText);
   output.innerHTML = `<section class="draft-topics"><h3>相关话题</h3>
     <ul>${topics.map(topic => `<li>${escapeHTML(topic)}</li>`).join('')}</ul></section>
-    <section><h3>研究观点与证据线索</h3><div data-draft-evidence aria-live="polite">正在检索相关论文…</div></section>`;
+    <details class="actual-query"><summary>查看检索式</summary>${plan.queries.map(query => `<p>${query.label}<br><code>${escapeHTML(query.search)}</code></p>`).join('')}</details>
+    <section><h3>研究观点与证据线索</h3><div data-draft-evidence aria-live="polite">正在按主题和论点检索…</div></section>`;
   const evidence = output.querySelector('[data-draft-evidence]');
   try {
-    const query = { topic: topics.join(', '), conceptLogic: 'OR' };
-    const data = await requestOpenAlex(buildApiUrl(query, 1, 30, 'relevance'), { signal: controller.signal });
+    const responses = await Promise.allSettled(plan.queries.map(query => requestOpenAlex(query.url, { signal: controller.signal })));
     if (controller.signal.aborted) return;
-    evidence.innerHTML = renderDraftEvidence(draftEvidence((data.results || []).map(normalizePaper), topics));
+    const completed = responses.filter(response => response.status === 'fulfilled');
+    if (!completed.length) throw responses[0].reason;
+    const papers = completed.flatMap(response => response.value.results || []).map(normalizePaper);
+    const partial = completed.length < responses.length || completed.some(response => response.value.meta?.timed_out);
+    evidence.innerHTML = (partial ? '<p>部分检索未完成，目前展示已返回的结果。</p>' : '')
+      + renderDraftEvidence(draftEvidence(papers, plan));
   } catch (error) {
     if (!controller.signal.aborted) evidence.textContent = error.message || '暂时无法检索，请稍后再试。';
   } finally {
@@ -1189,6 +1290,9 @@ function openDraftAssistant() {
     <form id="draftAssistantForm" class="field">
       <label for="draftText">论文标题、摘要或正文</label>
       <textarea id="draftText" maxlength="${DRAFT_LIMIT}" placeholder="粘贴中文或英文论文，建议先试标题和摘要" aria-describedby="draftPrivacy" required></textarea>
+      <div class="input-wrap key-input-wrap modal-section">
+        <input id="draftFocus" type="text" maxlength="100" aria-label="优先查找的论点或关键词" placeholder="选填 · 优先查找的关键词，如 emotional dependence">
+      </div>
       <div class="draft-toolbar">
         <label for="draftFile">或导入 TXT / Markdown <input type="file" id="draftFile" accept=".txt,.md,.markdown,text/plain,text/markdown"></label>
         <button class="card-button primary" type="submit">分析并检索</button>
@@ -1211,6 +1315,7 @@ function openDraftAssistant() {
     fileRead += 1;
     clearResults();
   });
+  document.getElementById('draftFocus').addEventListener('input', clearResults);
   document.getElementById('draftFile').addEventListener('change', async event => {
     const file = event.target.files[0];
     event.target.value = '';
@@ -1236,7 +1341,7 @@ function openDraftAssistant() {
   });
   document.getElementById('draftAssistantForm').addEventListener('submit', event => {
     event.preventDefault();
-    analyzeDraft(input.value, output);
+    analyzeDraft(input.value, output, document.getElementById('draftFocus').value);
   });
   input.focus();
 }

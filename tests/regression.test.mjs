@@ -105,7 +105,7 @@ function loadApp(session = new Map()) {
     closeModal, normalizePaper, paperKey, restoreSharedSearch, extractDraftTopics, analyzeDraft,
     draftBody, draftSearchPlan, draftEvidence, assessClaimEvidence, checkPublicationIdentity,
     evidenceMaterialType, fetchCitationTrail, addWritingEvidence, outlineEntries, writingOutlineMarkdown,
-    draftWritingTargets, analyzePaperWriting, draftRevisionPlan
+    draftWritingTargets, analyzePaperWriting, draftRevisionPlan, scopeCitationTrail
   };`, context);
   return { app: context.__app, context, document, localStorage, noteTextareas };
 }
@@ -961,7 +961,7 @@ test('科学摘要保留小数及组间结果的完整原句', () => {
   assert.match(result.excerpts[0].text, /2\.4 °C during summer\.$/);
 });
 
-test('用户明确写出的实验对象用于排序和写作范围核对', () => {
+test('用户限定鱼类时排除鼠类、混合对象、鱼油和对象未确认的结果', () => {
   const { app } = loadApp();
   const text = '微塑料暴露会加剧鱼类的氧化应激。';
   const plan = app.draftSearchPlan(text, app.extractDraftTopics(text), '');
@@ -970,12 +970,84 @@ test('用户明确写出的实验对象用于排序和写作范围核对', () =>
   fish.abstract = 'Results show that microplastic exposure increased oxidative stress in zebrafish.';
   const rats = app.normalizePaper(rawPaper(1031, 'Oxidative stress in rats exposed to microplastics'));
   rats.abstract = 'Results show that microplastic exposure increased oxidative stress in rats.';
-  const items = app.draftEvidence([rats, fish], plan);
+  const records = [rats, ...[
+    'Oxidative stress in C57BL/6 mice exposed to microplastics',
+    'Oxidative stress induced by microplastics in zebrafish and mice',
+    'Effect of fish oil on microplastic-related oxidative stress',
+    'Assessment of Human Exposure Risk From Microplastic Contamination in Commercially Important Fish Species',
+    'How to reduce human microplastic exposure risks through optimized consumption choices of fish from seawater?',
+    'Oxidative stress in shellfish exposed to microplastics',
+    'Microplastic exposure and oxidative stress in a laboratory model'
+  ].map((title, index) => app.normalizePaper(rawPaper(1032 + index, title))), fish];
+  const items = app.draftEvidence(records, plan);
+  assert.equal(plan.studyScope.label, '鱼类');
+  assert.equal(items.length, 1);
   assert.equal(items[0].paper.id, fish.id);
   assert.equal(items[0].relatedOnly, false);
-  assert.equal(items[1].relatedOnly, true);
   const writing = app.analyzePaperWriting({ paper: rats }, app.draftWritingTargets(text));
-  assert.equal(writing.action, '核对研究范围');
+  assert.equal(writing.action, '继续查找范围内证据');
+  assert.equal(writing.target, undefined);
+  assert.equal(writing.quote, '');
+});
+
+test('具体物种优先，题名或摘要可用同一物种的学名确认', () => {
+  const { app } = loadApp();
+  const draft = '微塑料对斑马鱼氧化应激的影响。';
+  const plan = app.draftSearchPlan(draft, app.extractDraftTopics(draft), '');
+  const records = [
+    rawPaper(1050, 'Oxidative stress and microplastics in carp'),
+    rawPaper(1051, 'Microplastic toxicity in Danio rerio: oxidative stress'),
+    rawPaper(1052, 'Microplastics and oxidative stress in a freshwater model'),
+    rawPaper(1053, 'Microplastic toxicity across zebrafish and tilapia')
+  ].map(app.normalizePaper);
+  records[2].abstract = 'Methods: Danio rerio were exposed to microplastics. We measured oxidative stress.';
+  assert.equal(plan.studyScope.label, '斑马鱼');
+  assert.deepEqual(Array.from(app.draftEvidence(records, plan), ({ paper }) => paper.id).sort(), [records[1].id, records[2].id]);
+});
+
+test('主检索和补查都坚持对象限定，空结果不展示跨物种证据', async () => {
+  const { app, context } = loadApp();
+  const draft = '微塑料对鱼类氧化应激的影响。';
+  const evidence = { innerHTML: '', textContent: '' };
+  const requests = [];
+  context.fetch = async url => {
+    const query = new URL(url).searchParams.get('filter');
+    requests.push(query);
+    return response([rawPaper(1060, 'Microplastics and oxidative stress in mice')]);
+  };
+  await app.analyzeDraft(draft, { innerHTML: '', querySelector: () => evidence });
+  assert.ok(requests.length > 1);
+  assert.ok(requests.every(query => /fish|鱼类/.test(query) && query.includes(' AND ')));
+  assert.match(evidence.innerHTML, /未找到可确认研究对象为「鱼类」/);
+  assert.doesNotMatch(evidence.innerHTML, /mice|小鼠|写作修改方案/);
+});
+
+test('选句优先采用本句的研究对象，引用推荐沿用相同范围', () => {
+  const { app } = loadApp();
+  const claim = '鱼类微塑料氧化应激。';
+  const plan = app.draftSearchPlan(`${claim}\n小鼠氧化应激的研究`, app.extractDraftTopics(claim), '', claim);
+  const records = [
+    rawPaper(1070, 'Oxidative stress after microplastic exposure in zebrafish'),
+    rawPaper(1071, 'Oxidative stress in mice'),
+    rawPaper(1072, 'Microplastics and oxidative stress')
+  ].map(app.normalizePaper);
+  const [group] = app.scopeCitationTrail([{ count: 8, records }], plan.studyScope);
+  assert.equal(plan.studyScope.label, '鱼类');
+  assert.deepEqual(Array.from(group.records, paper => paper.id), [records[0].id]);
+  assert.equal(group.count, undefined);
+});
+
+test('人文社科与临床稿件限定青少年时排除成人和未区分的混合样本', () => {
+  const { app } = loadApp();
+  const draft = '最低工资政策对青少年就业的影响。';
+  const plan = app.draftSearchPlan(draft, app.extractDraftTopics(draft), '');
+  const records = [
+    rawPaper(1080, 'Minimum wage and employment among adolescents'),
+    rawPaper(1081, 'Minimum wage and employment among adults'),
+    rawPaper(1082, 'Minimum wage and employment of adolescents and adults')
+  ].map(app.normalizePaper);
+  assert.equal(plan.studyScope.label, '青少年');
+  assert.deepEqual(Array.from(app.draftEvidence(records, plan), item => item.paper.id), [records[0].id]);
 });
 
 test('词表外英文论点按对象和结果生成检索式', () => {

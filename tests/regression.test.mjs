@@ -521,3 +521,60 @@ test('研究助手在取消后不呈现旧结果，并在 API 失败时保留本
   assert.match(output.innerHTML, /climate change/);
   assert.match(evidence.textContent, /匿名日额度已用完/);
 });
+
+test('中文草稿会补查英文主题词，结果稀少时才发出单主题请求', async () => {
+  const { app, context } = loadApp();
+  const draft = '城市树冠覆盖和不透水地面如何影响夏季热岛效应？研究比较城区空气温度。';
+  const queries = [];
+  const mainPaper = rawPaper('canopy', 'Tree canopy and urban heat');
+  const relatedPaper = rawPaper('heat', 'Urban heat in summer');
+  context.fetch = async url => {
+    const filter = new URL(url).searchParams.get('filter');
+    queries.push(filter);
+    if (filter.includes(' AND ')) return response([mainPaper]);
+    return response([mainPaper, relatedPaper, rawPaper('unrelated', 'Rural economics')]);
+  };
+  const evidence = { innerHTML: '', textContent: '' };
+  await app.analyzeDraft(draft, { innerHTML: '', querySelector: () => evidence });
+  assert.equal(queries.length, 3);
+  assert.match(queries[0], /城市热岛.* AND .*树冠覆盖/);
+  assert.match(queries[1], /urban heat.* AND .*tree canopy/);
+  assert.doesNotMatch(queries[2], / AND /);
+  assert.ok(evidence.innerHTML.indexOf('Tree canopy and urban heat') < evidence.innerHTML.indexOf('Urban heat in summer'));
+  assert.match(evidence.innerHTML, /仅匹配一个核心概念/);
+  assert.doesNotMatch(evidence.innerHTML, /Rural economics/);
+});
+
+test('研究助手用 300 组固定种子候选顺序对拍完整匹配、去重和排除规则', () => {
+  const { app } = loadApp();
+  const scenarios = [
+    ['城市树冠覆盖缓解热岛效应', 'Tree canopy and urban heat', 'Urban heat at night'],
+    ['锂离子电池回收工艺', 'Lithium-ion battery recycling', 'Lithium-ion battery chemistry'],
+    ['提取练习和长期记忆', 'Retrieval practice and memory retention', 'Retrieval practice in class']
+  ];
+  let seed = 1729;
+  let checked = 0;
+  for (const [text, full, partial] of scenarios) {
+    const plan = app.draftSearchPlan(text, app.extractDraftTopics(text), '');
+    const works = [
+      rawPaper('1', full, '2025-01-01', '10.test/full'),
+      rawPaper('2', full),
+      rawPaper('3', partial),
+      rawPaper('4', 'An unrelated economics article'),
+      { ...rawPaper('5', full), type: 'other' }
+    ].map(app.normalizePaper);
+    for (let trial = 0; trial < 100; trial += 1) {
+      const shuffled = [...works];
+      for (let index = shuffled.length - 1; index > 0; index -= 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const other = seed % (index + 1);
+        [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
+      }
+      const ranked = JSON.parse(JSON.stringify(app.draftEvidence(shuffled, plan)
+        .map(item => [item.paper.title, item.relatedOnly])));
+      assert.deepEqual(ranked, [[full, false], [partial, true]]);
+      checked += 1;
+    }
+  }
+  assert.equal(checked, 300);
+});

@@ -903,3 +903,91 @@ test('比较不同试验设计时优先直接比较的证据', () => {
   ]);
   assert.deepEqual(Array.from(plan), [1]);
 });
+
+test('中文社科稿按政策与结果两条线检索英文文献，单主题作品作为补充', () => {
+  const { app } = loadApp();
+  const draft = '提高最低工资会影响低工资劳动者的就业。';
+  const plan = app.draftSearchPlan(draft, app.extractDraftTopics(draft), '');
+  assert.match(plan.queries[0].search, /最低工资.* AND .*就业/);
+  assert.match(plan.queries[1].search, /minimum wage.* AND .*employment/);
+  const papers = [
+    rawPaper(1001, 'Unemployment effects of minimum wage policies'),
+    { ...rawPaper(1002, 'Minimum wage and employment: a historical study'), type: 'book' },
+    rawPaper(1003, 'Minimum wage policy and consumer prices'),
+    rawPaper(1004, 'Employment during the Industrial Revolution')
+  ].map(app.normalizePaper);
+  const results = Array.from(app.draftEvidence(papers, plan), ({ paper, relatedOnly }) => [paper.title, relatedOnly]);
+  assert.deepEqual(results, [
+    ['Unemployment effects of minimum wage policies', false],
+    ['Minimum wage and employment: a historical study', false],
+    ['Minimum wage policy and consumer prices', true]
+  ]);
+});
+
+test('自然科学检索同时匹配材料与测量对象，捕捉缩写以外的结果', () => {
+  const { app } = loadApp();
+  const draft = '钙钛矿太阳能电池在潮湿环境下的稳定性。';
+  const plan = app.draftSearchPlan(draft, app.extractDraftTopics(draft), '');
+  assert.ok(plan.queries.some(query => /perovskite.* AND .*stability/.test(query.search)));
+  const papers = [
+    rawPaper(1010, 'The history of solar technology'),
+    rawPaper(1011, 'Moisture degradation of perovskite photovoltaic devices'),
+    rawPaper(1012, 'Humidity stability of standard silicon cells'),
+    rawPaper(1013, 'The band gap of a perovskite solar cell')
+  ].map(app.normalizePaper);
+  assert.deepEqual(Array.from(app.draftEvidence(papers, plan), item => [item.paper.id, item.relatedOnly]), [
+    ['https://openalex.org/W1011', false], ['https://openalex.org/W1013', true]
+  ]);
+});
+
+test('人文学科证据能跨语定位到对应史料问题，并给出合适使用范围', () => {
+  const { app } = loadApp();
+  const draft = '殖民历史地图反映边界。\n\n口述历史能揭示社群如何建构集体记忆。';
+  const paper = app.normalizePaper(rawPaper(1020, 'Oral testimony and collective memory in former industrial communities'));
+  paper.abstract = 'We analysed oral history interviews and archival sources. Results show that collective memory emerged from conflicting narratives.';
+  const writing = app.analyzePaperWriting({ paper }, app.draftWritingTargets(draft));
+  assert.equal(writing.target.paragraph, 2);
+  assert.match(writing.relevance, /口述历史、集体记忆/);
+  assert.equal(writing.action, '补充史料与解释');
+  assert.match(writing.advice, /其他社群或时期/);
+});
+
+test('科学摘要保留小数及组间结果的完整原句', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(1021, 'The effects of urban tree canopy on air temperature'));
+  paper.abstract = 'Methods: Measurements were taken in two cities. Results show that canopy reduced air temperature by 2.4 °C during summer.';
+  const text = '城市树冠覆盖能降低城区气温。';
+  const result = app.draftEvidence([paper], app.draftSearchPlan(text, app.extractDraftTopics(text), ''))[0];
+  assert.match(result.excerpts[0].text, /2\.4 °C during summer\.$/);
+});
+
+test('用户明确写出的实验对象用于排序和写作范围核对', () => {
+  const { app } = loadApp();
+  const text = '微塑料暴露会加剧鱼类的氧化应激。';
+  const plan = app.draftSearchPlan(text, app.extractDraftTopics(text), '');
+  assert.ok(plan.queries.some(query => /microplastic.* AND .*oxidative stress.* AND .*fish/.test(query.search)));
+  const fish = app.normalizePaper(rawPaper(1030, 'Oxidative stress in zebrafish exposed to microplastics'));
+  fish.abstract = 'Results show that microplastic exposure increased oxidative stress in zebrafish.';
+  const rats = app.normalizePaper(rawPaper(1031, 'Oxidative stress in rats exposed to microplastics'));
+  rats.abstract = 'Results show that microplastic exposure increased oxidative stress in rats.';
+  const items = app.draftEvidence([rats, fish], plan);
+  assert.equal(items[0].paper.id, fish.id);
+  assert.equal(items[0].relatedOnly, false);
+  assert.equal(items[1].relatedOnly, true);
+  const writing = app.analyzePaperWriting({ paper: rats }, app.draftWritingTargets(text));
+  assert.equal(writing.action, '核对研究范围');
+});
+
+test('词表外英文论点按对象和结果生成检索式', () => {
+  const { app } = loadApp();
+  const text = 'Riparian buffers can reduce nitrate delivery to streams.';
+  const plan = app.draftSearchPlan(text, app.extractDraftTopics(text), '');
+  assert.match(plan.queries[0].search, /riparian.* AND .*nitrate/);
+  const papers = [
+    rawPaper(1040, 'Nitrate removal in riparian buffer zones'),
+    rawPaper(1041, 'Effects of nitrogen fertilizers on soybean production'),
+    rawPaper(1042, 'Riparian buffers and wildlife habitat amid urban growth')
+  ].map(app.normalizePaper);
+  assert.equal(app.draftEvidence(papers, plan)[0].paper.id, papers[0].id);
+  assert.equal(app.draftEvidence(papers, plan)[0].relatedOnly, false);
+});

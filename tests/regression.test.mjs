@@ -6,7 +6,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const source = fs.readFileSync(path.join(projectRoot, 'app.js'), 'utf8');
+const source = ['evidence-workspace.js', 'app.js']
+  .map(file => fs.readFileSync(path.join(projectRoot, file), 'utf8')).join('\n');
 
 function createElement(id = '') {
   const listeners = new Map();
@@ -102,7 +103,8 @@ function loadApp(session = new Map()) {
     buildSearchClause, buildApiUrl, getCitation, bibtexKey, renderPagination, performSearch,
     fetchSubscriptionWindow, subscribeCurrent, checkSubscriptions, openLibrary, openInsights,
     closeModal, normalizePaper, paperKey, restoreSharedSearch, extractDraftTopics, analyzeDraft,
-    draftBody, draftSearchPlan, draftEvidence
+    draftBody, draftSearchPlan, draftEvidence, assessClaimEvidence, checkPublicationIdentity,
+    evidenceMaterialType, fetchCitationTrail, addWritingEvidence, outlineEntries, writingOutlineMarkdown
   };`, context);
   return { app: context.__app, context, document, localStorage, noteTextareas };
 }
@@ -577,4 +579,145 @@ test('研究助手用 300 组固定种子候选顺序对拍完整匹配、去重
     }
   }
   assert.equal(checked, 300);
+});
+
+const associationClaim = 'Chatbot use is associated with higher emotional dependence.';
+const positiveFinding = 'Results showed that chatbot use was associated with higher emotional dependence.';
+const negativeFinding = 'Results showed that chatbot use was associated with lower emotional dependence.';
+
+test('逐句证据保持摘要原句并识别方法和样本', () => {
+  const { app } = loadApp();
+  const paper = app.normalizePaper(rawPaper(901, 'Chatbot use and emotional dependence'));
+  paper.abstract = `We conducted an online survey. The sample included 250 participants. ${positiveFinding}`;
+  const result = app.assessClaimEvidence(associationClaim, { paper, excerpts: [] });
+  assert.equal(result.relation, 'support');
+  assert.equal(result.snippet, positiveFinding);
+  assert.equal(result.sample, 'The sample included 250 participants.');
+  assert.equal(result.method, 'We conducted an online survey.');
+});
+
+for (const [name, claim, abstract, expected, relatedOnly = false, type = 'article'] of [
+  ['相反方向', associationClaim, negativeFinding, 'counter'],
+  ['相关性不升级为因果', 'Chatbot use causes higher emotional dependence.', positiveFinding, 'insufficient'],
+  ['研究人群缺失', 'Chatbot use is associated with higher emotional dependence in adolescents.', positiveFinding, 'insufficient'],
+  ['不明确的工具类别', 'Generative AI chatbot use is associated with higher emotional dependence.', positiveFinding, 'insufficient'],
+  ['高频使用条件缺失', 'Frequent chatbot use is associated with higher emotional dependence.', positiveFinding, 'insufficient'],
+  ['长期随访条件缺失', 'Long-term chatbot use is associated with higher emotional dependence.', positiveFinding, 'insufficient'],
+  ['比较对象缺失', 'Chatbot use is associated with higher emotional dependence compared with therapy.', positiveFinding, 'insufficient'],
+  ['没有摘要', associationClaim, '', 'insufficient'],
+  ['只匹配一个概念', associationClaim, positiveFinding, 'background', true],
+  ['章节只提供背景', associationClaim, positiveFinding, 'background', false, 'book-chapter'],
+  ['摘要只描述研究问题', associationClaim, 'We investigate chatbot use and emotional dependence.', 'background'],
+  ['效应不显著', associationClaim, 'Results showed no higher emotional dependence with chatbot use.', 'insufficient'],
+  ['互相冲突的发现', associationClaim, `${positiveFinding} ${negativeFinding}`, 'insufficient'],
+  ['方向描述属于使用强度', associationClaim, 'Results showed that higher chatbot use was associated with emotional dependence.', 'insufficient'],
+  ['结果句缺失对应干预', associationClaim, 'Results showed higher emotional dependence after workplace stress.', 'insufficient'],
+  ['中文方向可对照', '聊天机器人使用与更高的情感依赖相关。', '结果表明，聊天机器人使用与更高的情感依赖相关。', 'support'],
+  ['可提取预设话题外的暴露和结果', 'Exposure to indoor air pollution is associated with lower lung function.',
+    'Results showed that indoor air pollution was associated with lower lung function.', 'support'],
+  ['通用规则排除不同暴露', 'Exposure to indoor air pollution is associated with lower lung function.',
+    'Results showed that outdoor pollen was associated with lower lung function.', 'insufficient']
+]) {
+  test(`逐句证据 · ${name}`, () => {
+    const { app } = loadApp();
+    const paper = app.normalizePaper({ ...rawPaper(901, 'Chatbot use and emotional dependence'), type });
+    paper.abstract = abstract;
+    assert.equal(app.assessClaimEvidence(claim, { paper, excerpts: [], relatedOnly }).relation, expected);
+  });
+}
+
+test('身份核对区分期刊来源匹配、近似题名、刊名冲突及无 DOI 条目', async () => {
+  const { app, context } = loadApp();
+  const paper = app.normalizePaper({
+    ...rawPaper(11, 'Chatbot use and emotional dependence', '2025-02-01', '10.1234/study'),
+    primary_location: { source: { display_name: 'Journal of Research and Evidence', type: 'journal', issn: ['1234-5678'] } }
+  });
+  const registry = {
+    title: [paper.title], 'container-title': ['J. Res. Evid.'], ISSN: ['12345678'], type: 'journal-article'
+  };
+  const requests = [];
+  context.fetch = async url => {
+    requests.push(url);
+    return { ok: true, json: async () => ({ message: registry }) };
+  };
+  assert.equal((await app.checkPublicationIdentity(paper)).status, 'venue-match');
+  assert.match(requests[0], /^https:\/\/api\.crossref\.org\/works\//);
+  registry.ISSN = [];
+  assert.equal((await app.checkPublicationIdentity(paper)).status, 'venue-mismatch');
+  registry.title = ['Chatbot use and emotional dependence in adolescents'];
+  assert.equal((await app.checkPublicationIdentity(paper)).status, 'title-similar');
+  registry.title = ['A different paper about weather forecasting'];
+  assert.equal((await app.checkPublicationIdentity(paper)).status, 'title-mismatch');
+  assert.equal((await app.checkPublicationIdentity({ ...paper, doi: '' })).status, 'missing');
+  assert.equal(requests.length, 4);
+  assert.equal(app.evidenceMaterialType({ ...paper, type: 'other', source: 'AskTrip' }), '疑似问答材料');
+});
+
+test('Crossref 无记录时使用 DataCite 核对存档预印本', async () => {
+  const { app, context } = loadApp();
+  const paper = app.normalizePaper(rawPaper(11, 'Study preprint', '2025-02-01', '10.1234/preprint'));
+  const requests = [];
+  context.fetch = async url => {
+    requests.push(url);
+    if (requests.length === 1) return { ok: false, status: 404 };
+    return { ok: true, json: async () => ({ data: { attributes: {
+      titles: [{ title: 'Study preprint' }], publisher: { name: 'Public Research Archive' },
+      types: { resourceTypeGeneral: 'Preprint' }
+    } } }) };
+  };
+  const result = await app.checkPublicationIdentity(paper);
+  assert.equal(result.status, 'title-match');
+  assert.equal(result.registry, 'DataCite');
+  assert.equal(result.type, 'preprint');
+  assert.equal(result.venue, '');
+  assert.match(requests[1], /^https:\/\/api\.datacite\.org\/dois\//);
+});
+
+test('双向引用去重并保留已成功返回的一侧', async () => {
+  const { app, context } = loadApp();
+  const paper = app.normalizePaper({
+    ...rawPaper(100, 'Seed'),
+    referenced_works: ['https://openalex.org/W102', 'W102', 'W101', 'not a work']
+  });
+  const filters = [];
+  let failCitations = false;
+  context.fetch = async url => {
+    const params = new URL(url).searchParams;
+    const filter = params.get('filter');
+    filters.push(filter);
+    if (filter === 'ids.openalex:W102|W101') return response([rawPaper(101, 'First'), rawPaper(102, 'Second')]);
+    assert.equal(filter, 'cites:W100');
+    assert.equal(params.get('sort'), 'publication_date:desc');
+    return failCitations ? { ...response([]), ok: false, status: 503 }
+      : response([rawPaper(103, 'Follow-up'), rawPaper(103, 'Follow-up')]);
+  };
+  let groups = await app.fetchCitationTrail(paper);
+  assert.deepEqual(filters, ['ids.openalex:W102|W101', 'cites:W100']);
+  assert.deepEqual(Array.from(groups[0].records, entry => entry.title), ['Second', 'First']);
+  assert.deepEqual(Array.from(groups[1].records, entry => entry.title), ['Follow-up']);
+  failCitations = true;
+  groups = await app.fetchCitationTrail(paper);
+  assert.equal(groups[0].records.length, 2);
+  assert.match(groups[1].error, /503/);
+});
+
+test('写作提纲按论点保留摘录及限制，去重参考文献和待核 DOI', () => {
+  const { app, localStorage } = loadApp();
+  const paper = app.normalizePaper(rawPaper(901, 'Chatbot evidence', '2025-02-01', '10.1234/evidence'));
+  const assessment = { relation: 'support', snippet: positiveFinding, reason: '请核对样本与比较组。' };
+  assert.equal(app.addWritingEvidence(associationClaim, paper, assessment), true);
+  assert.equal(app.addWritingEvidence(associationClaim.toUpperCase(), paper, assessment), true);
+  assert.equal(app.addWritingEvidence('另一条论点', paper, { relation: 'background' }, { status: 'title-mismatch' }), true);
+  assert.equal(app.outlineEntries().length, 2);
+  localStorage.fail = true;
+  assert.equal(app.addWritingEvidence('第三个论点', paper), false);
+  const rows = app.outlineEntries();
+  assert.equal(rows.length, 2);
+  const apa = app.writingOutlineMarkdown(rows, 'apa');
+  assert.match(apa, /摘录 · Results showed/);
+  assert.match(apa, /使用限制 · 请核对样本与比较组/);
+  assert.match(apa, /## 另一条论点/);
+  assert.match(apa, /## 参考文献\n\n1\. \(2025\)\. Chatbot evidence\./);
+  assert.doesNotMatch(apa, /10\.1234\/evidence|\n2\./);
+  assert.match(app.writingOutlineMarkdown(rows, 'gbt'), /Chatbot evidence\\\[J\\\]/);
 });

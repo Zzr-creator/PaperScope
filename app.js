@@ -29,6 +29,8 @@ const SEARCH_URL_FIELDS = {
 };
 const SEARCH_URL_FLAGS = ['openAccess', 'expandTerms'];
 const SCREENING_LABELS = { pending: '待筛', included: '纳入', excluded: '排除', uncertain: '待确认' };
+const DRAFT_LIMIT = 50000;
+const DRAFT_STOP_WORDS = new Set(`about across after also among and are because been before being between both can could during each findings for from have however how into its may more most new nor not of on one only other our over paper research results should some study studies than that the their them then there these they this those through two under upon use used using was were what when where which while who will with within would you your 摘要 关键词 本文 文章 论文 研究 结果 发现 表明 分析 影响 提出 通过 以及 进行 如何 可以 认为 可能 相关 不同 我们 结论 讨论`.split(' '));
 const TOPIC_EXPANSIONS = [
   { keys: ['artificial intelligence', '人工智能', 'ai'], terms: ['artificial intelligence', '人工智能', 'AI'] },
   { keys: ['psychotherapy', 'psychological intervention', 'psychological treatment', '心理治疗', '心理干预', '心理咨询'], terms: ['psychotherapy', 'psychological intervention', 'psychological treatment', 'psychological counseling', 'psychological counselling', '心理治疗', '心理干预', '心理咨询'] },
@@ -67,6 +69,7 @@ const state = {
   screeningDrafts: new Map(),
   screeningFilter: 'all',
   insightsRequestId: 0,
+  draftRequestController: null,
   modalRevision: 0,
   checkingSubscriptions: false
 };
@@ -100,6 +103,7 @@ const els = {
   pagination: document.getElementById('pagination'),
   guideButton: document.getElementById('guideButton'),
   openAlexButton: document.getElementById('openAlexButton'),
+  draftAssistantButton: document.getElementById('draftAssistantButton'),
   modalOverlay: document.getElementById('modalOverlay'),
   modal: document.getElementById('modal'),
   modalContent: document.getElementById('modalContent'),
@@ -868,6 +872,8 @@ function findPaper(id) {
 }
 
 function openModal(content, wide = false) {
+  state.draftRequestController?.abort();
+  state.draftRequestController = null;
   state.modalRevision += 1;
   state.lastFocusedElement = document.activeElement;
   els.modal.classList.toggle('modal-wide', wide);
@@ -879,6 +885,9 @@ function openModal(content, wide = false) {
 }
 
 function closeModal() {
+  state.draftRequestController?.abort();
+  state.draftRequestController = null;
+  if (els.modalContent.querySelector('#draftAssistantForm')) els.modalContent.replaceChildren();
   state.modalRevision += 1;
   els.modalOverlay.hidden = true;
   document.body.style.overflow = '';
@@ -1060,6 +1069,176 @@ function extractAbstractEvidence(paper) {
       }
     });
   return evidence;
+}
+
+function extractDraftTopics(draft) {
+  const text = draft.normalize('NFKC').toLocaleLowerCase()
+    .replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}/g, ' ');
+  const candidates = new Map();
+  const add = (term, position, weight) => {
+    if (term.length > 42) return;
+    const candidate = candidates.get(term) || { count: 0, weight, position };
+    candidate.count += 1;
+    candidate.weight = Math.max(candidate.weight, weight);
+    candidates.set(term, candidate);
+  };
+  const dictionary = new Set(TOPIC_EXPANSIONS.flatMap(group => [...group.keys, ...group.terms])
+    .map(term => term.toLocaleLowerCase()).filter(term => term.length > 2));
+  dictionary.add('generative ai');
+  const recognized = [...dictionary].filter(term => textIncludesTerm(text, term));
+  for (const term of recognized) {
+    if (!recognized.some(other => other !== term && textIncludesTerm(other, term))) {
+      add(term, text.indexOf(term), 6);
+    }
+  }
+
+  const hanWords = new Intl.Segmenter('zh', { granularity: 'word' });
+  for (const match of text.matchAll(/[a-z]+(?:[ -][a-z]+)*|\p{Script=Han}+/gu)) {
+    const chinese = /^\p{Script=Han}/u.test(match[0]);
+    const tokens = chinese ? Array.from(hanWords.segment(match[0]), item => item.segment) : match[0].split(' ');
+    tokens.forEach((token, i) => {
+      if (token.length < 2 || DRAFT_STOP_WORDS.has(token)) return;
+      if (token.length > 2 || chinese) add(token, match.index, 0);
+      const next = tokens[i + 1];
+      if (next?.length >= 2 && !DRAFT_STOP_WORDS.has(next)) {
+        add(chinese ? token + next : `${token} ${next}`, match.index, 1.5);
+      }
+    });
+  }
+  const score = candidate => candidate.weight + Math.log2(1 + candidate.count) * 2 + (candidate.position < 180 ? 1 : 0);
+  const ordered = [...candidates].sort((a, b) => score(b[1]) - score(a[1]));
+  const reliable = ordered.filter(([, candidate]) => candidate.count > 1 || candidate.weight >= 6);
+  const topics = [];
+  for (const [term] of reliable.length > 1 ? reliable : ordered) {
+    if (topics.some(topic => textIncludesTerm(topic, term) || textIncludesTerm(term, topic))) continue;
+    topics.push(term);
+    if (topics.length === 4) break;
+  }
+  return topics;
+}
+
+function draftEvidence(papers, topics) {
+  return papers.map(paper => {
+    const match = text => topics.filter(topic => textIncludesTerm(text.toLocaleLowerCase(), topic)).length;
+    const titleMatches = match(paper.title);
+    const abstractMatches = match(paper.abstract);
+    const fields = extractAbstractEvidence(paper);
+    const excerpts = ['conclusion', 'limitation'].filter(field => fields[field]).map(field => ({
+      ...fields[field], label: EVIDENCE_LABELS[field]
+    }));
+    if (!excerpts.length) {
+      const relevant = abstractSentences(paper).map(sentence => ({ text: sentence, count: match(sentence) }))
+        .sort((a, b) => b.count - a.count)[0];
+      if (relevant?.count) excerpts.push({ text: relevant.text, label: '相关摘要原句' });
+    }
+    return { paper, excerpts, score: titleMatches * 2 + abstractMatches };
+  }).filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score || Number(Boolean(b.excerpts.length)) - Number(Boolean(a.excerpts.length)))
+    .slice(0, 6);
+}
+
+function renderDraftEvidence(items) {
+  if (!items.length) return '<p>未找到文本明确匹配这些主题的论文。可试试中英文关键词，或只粘贴标题和摘要重新分析。</p>';
+  return `<p class="field-hint">以下摘录来自公开摘要。它们提供可核查的线索，请结合研究对象、方法和原文判断是否支持你的论点。</p>
+    <div class="draft-evidence-list">${items.map(({ paper, excerpts }) => {
+      const source = paper.url || paper.openalexUrl;
+      return `<article class="draft-evidence">
+        <h4>${escapeHTML(paper.title)}</h4>
+        <p class="modal-meta">${escapeHTML(authorPreview(paper.authors))} · ${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</p>
+        ${excerpts.length ? excerpts.map(({ text, label }) => `<p><strong>${label}</strong></p><blockquote>${escapeHTML(text)}</blockquote>`).join('')
+          : '<p>这一条目可作为检索线索，暂无可摘录的匹配摘要。</p>'}
+        ${source ? `<a class="card-button" href="${escapeHTML(source)}" target="_blank" rel="noopener noreferrer">查看论文来源</a>` : ''}
+      </article>`;
+    }).join('')}</div>`;
+}
+
+async function analyzeDraft(draft, output) {
+  state.draftRequestController?.abort();
+  const text = draft.trim();
+  if (text.length > DRAFT_LIMIT) {
+    output.textContent = '正文超过 50,000 字符。请粘贴标题、摘要或要补充证据的章节。';
+    return;
+  }
+  const topics = extractDraftTopics(text);
+  if (!topics.length) {
+    output.textContent = '没有识别到可检索的主题。请粘贴中文或英文标题、摘要或正文。';
+    return;
+  }
+  const controller = new AbortController();
+  state.draftRequestController = controller;
+  output.innerHTML = `<section class="draft-topics"><h3>相关话题</h3>
+    <ul>${topics.map(topic => `<li>${escapeHTML(topic)}</li>`).join('')}</ul></section>
+    <section><h3>研究观点与证据线索</h3><div data-draft-evidence aria-live="polite">正在检索相关论文…</div></section>`;
+  const evidence = output.querySelector('[data-draft-evidence]');
+  try {
+    const query = { topic: topics.join(', '), conceptLogic: 'OR' };
+    const data = await requestOpenAlex(buildApiUrl(query, 1, 30, 'relevance'), { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    evidence.innerHTML = renderDraftEvidence(draftEvidence((data.results || []).map(normalizePaper), topics));
+  } catch (error) {
+    if (!controller.signal.aborted) evidence.textContent = error.message || '暂时无法检索，请稍后再试。';
+  } finally {
+    if (state.draftRequestController === controller) state.draftRequestController = null;
+  }
+}
+
+function openDraftAssistant() {
+  openModal(`<div class="modal-body draft-assistant">
+    <h2 id="modalTitle">论文研究助手</h2>
+    <p class="citation-intro" id="draftPrivacy">正文仅在浏览器中分析。点击分析时，提取出的少量主题词会发送给 OpenAlex，用于检索公开论文。</p>
+    <form id="draftAssistantForm" class="field">
+      <label for="draftText">论文标题、摘要或正文</label>
+      <textarea id="draftText" maxlength="${DRAFT_LIMIT}" placeholder="粘贴中文或英文论文，建议先试标题和摘要" aria-describedby="draftPrivacy" required></textarea>
+      <div class="draft-toolbar">
+        <label for="draftFile">或导入 TXT / Markdown <input type="file" id="draftFile" accept=".txt,.md,.markdown,text/plain,text/markdown"></label>
+        <button class="card-button primary" type="submit">分析并检索</button>
+      </div>
+      <p class="field-hint" id="draftFileStatus" role="status"></p>
+    </form>
+    <div id="draftOutput" class="draft-output" aria-live="polite"></div>
+  </div>`, true);
+  const input = document.getElementById('draftText');
+  const output = document.getElementById('draftOutput');
+  const fileStatus = document.getElementById('draftFileStatus');
+  const revision = state.modalRevision;
+  let fileRead = 0;
+  const clearResults = () => {
+    state.draftRequestController?.abort();
+    output.replaceChildren();
+    fileStatus.textContent = '';
+  };
+  input.addEventListener('input', () => {
+    fileRead += 1;
+    clearResults();
+  });
+  document.getElementById('draftFile').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    const read = ++fileRead;
+    if (!/\.(txt|md|markdown)$/i.test(file.name) || file.size > DRAFT_LIMIT * 4) {
+      fileStatus.textContent = '请选择 TXT 或 Markdown 文本文件，或直接粘贴摘要。';
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (read !== fileRead || revision !== state.modalRevision) return;
+      if (text.length > DRAFT_LIMIT) {
+        fileStatus.textContent = '文件超过 50,000 字符，请粘贴摘要或选定章节。';
+        return;
+      }
+      input.value = text;
+      clearResults();
+      fileStatus.textContent = `已载入 ${file.name}`;
+    } catch {
+      fileStatus.textContent = '无法读取此文件，请直接粘贴论文文本。';
+    }
+  });
+  document.getElementById('draftAssistantForm').addEventListener('submit', event => {
+    event.preventDefault();
+    analyzeDraft(input.value, output);
+  });
+  input.focus();
 }
 
 function activeComparisonFields() {
@@ -1828,6 +2007,7 @@ els.pagination.addEventListener('click', event => {
 
 els.guideButton.addEventListener('click', openGuide);
 els.openAlexButton.addEventListener('click', openAlexSettings);
+els.draftAssistantButton.addEventListener('click', openDraftAssistant);
 els.modalClose.addEventListener('click', closeModal);
 els.modalOverlay.addEventListener('click', event => {
   if (event.target === els.modalOverlay) closeModal();

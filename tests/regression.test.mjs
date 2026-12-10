@@ -101,7 +101,7 @@ function loadApp(session = new Map()) {
     state, els, MAX_BASIC_PAGE, MAX_BASIC_RESULTS, PAGE_SIZE, SUBSCRIPTION_PAGE_SIZE,
     buildSearchClause, buildApiUrl, getCitation, bibtexKey, renderPagination, performSearch,
     fetchSubscriptionWindow, subscribeCurrent, checkSubscriptions, openLibrary, openInsights,
-    closeModal, normalizePaper, paperKey, restoreSharedSearch
+    closeModal, normalizePaper, paperKey, restoreSharedSearch, extractDraftTopics, analyzeDraft
   };`, context);
   return { app: context.__app, context, document, localStorage, noteTextareas };
 }
@@ -434,4 +434,55 @@ test('初筛兼容旧收藏，保存失败保留草稿，筛选与导出使用�
   assert.match(context.csv, /"初筛状态","初筛理由"/);
   assert.match(context.csv, /"排除","不符合研究对象"/);
   assert.match(context.csv, /"待筛",""/);
+});
+
+test('研究助手提取中英文话题并仅发送少量主题词，展示摘要原句和来源', async () => {
+  const { app, context } = loadApp();
+  const chinese = '生成式人工智能能否用于心理治疗？本文比较心理治疗的临床风险和人工智能的应用。';
+  assert.ok(app.extractDraftTopics(chinese).includes('心理治疗'));
+  assert.ok(app.extractDraftTopics(chinese).includes('生成式人工智能'));
+  const draft = 'Generative AI and psychotherapy. This draft addresses generative AI in psychotherapy. Private contact: confidential@example.org.';
+  const evidence = { innerHTML: '', textContent: '' };
+  const output = { innerHTML: '', querySelector: () => evidence };
+  const conclusion = 'Results show that psychotherapy improves patient outcomes.';
+  const limitation = 'A limitation is the small sample.';
+  const raw = rawPaper('draft-1', 'Psychotherapy and generative AI');
+  raw.abstract_inverted_index = {};
+  `${conclusion} ${limitation}`.split(' ').forEach((word, index) => {
+    (raw.abstract_inverted_index[word] ||= []).push(index);
+  });
+  context.fetch = async (url, options) => {
+    const request = new URL(url);
+    const query = request.searchParams.get('filter');
+    assert.match(query, /"generative ai"/i);
+    assert.match(query, /"psychotherapy"/i);
+    assert.match(query, / OR /);
+    assert.doesNotMatch(query, /confidential@example\.org|This draft addresses/i);
+    assert.equal(options.body, undefined);
+    return response([raw, rawPaper('irrelevant', 'Unrelated fixture')]);
+  };
+  await app.analyzeDraft(draft, output);
+  assert.match(output.innerHTML, /相关话题/);
+  assert.ok(evidence.innerHTML.includes(conclusion));
+  assert.ok(evidence.innerHTML.includes(limitation));
+  assert.match(evidence.innerHTML, /https:\/\/openalex\.org\/Wdraft-1/);
+  assert.doesNotMatch(evidence.innerHTML, /Unrelated fixture/);
+});
+
+test('研究助手在取消后不呈现旧结果，并在 API 失败时保留本地话题', async () => {
+  const { app, context } = loadApp();
+  let resolveRequest;
+  context.fetch = () => new Promise(resolve => { resolveRequest = resolve; });
+  const evidence = { innerHTML: '', textContent: '' };
+  const output = { innerHTML: '', querySelector: () => evidence };
+  const draft = 'Climate change and urban heat islands.';
+  const pending = app.analyzeDraft(draft, output);
+  app.closeModal();
+  resolveRequest(response([rawPaper('draft-2', 'Climate change')]));
+  await pending;
+  assert.equal(evidence.innerHTML, '');
+  context.fetch = async () => ({ ok: false, status: 429, json: async () => ({ reason: 'daily_budget' }) });
+  await app.analyzeDraft(draft, output);
+  assert.match(output.innerHTML, /climate change/);
+  assert.match(evidence.textContent, /匿名日额度已用完/);
 });

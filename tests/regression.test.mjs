@@ -630,7 +630,7 @@ test('身份核对区分期刊来源匹配、近似题名、刊名冲突及无 D
   const { app, context } = loadApp();
   const paper = app.normalizePaper({
     ...rawPaper(11, 'Chatbot use and emotional dependence', '2025-02-01', '10.1234/study'),
-    primary_location: { source: { display_name: 'Journal of Research and Evidence', type: 'journal', issn: ['1234-5678'] } }
+    primary_location: { source: { display_name: 'Journal of Research & Evidence', type: 'journal', issn: ['1234-5678'] } }
   });
   const registry = {
     title: [paper.title], 'container-title': ['J. Res. Evid.'], ISSN: ['12345678'], type: 'journal-article'
@@ -643,13 +643,18 @@ test('身份核对区分期刊来源匹配、近似题名、刊名冲突及无 D
   assert.equal((await app.checkPublicationIdentity(paper)).status, 'venue-match');
   assert.match(requests[0], /^https:\/\/api\.crossref\.org\/works\//);
   registry.ISSN = [];
+  registry['container-title'] = ['Journal of Research &amp; Evidence'];
+  const decoded = await app.checkPublicationIdentity(paper);
+  assert.equal(decoded.status, 'venue-match');
+  assert.equal(decoded.venue, 'Journal of Research & Evidence');
+  registry['container-title'] = ['J. Res. Evid.'];
   assert.equal((await app.checkPublicationIdentity(paper)).status, 'venue-mismatch');
   registry.title = ['Chatbot use and emotional dependence in adolescents'];
   assert.equal((await app.checkPublicationIdentity(paper)).status, 'title-similar');
   registry.title = ['A different paper about weather forecasting'];
   assert.equal((await app.checkPublicationIdentity(paper)).status, 'title-mismatch');
   assert.equal((await app.checkPublicationIdentity({ ...paper, doi: '' })).status, 'missing');
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
   assert.equal(app.evidenceMaterialType({ ...paper, type: 'other', source: 'AskTrip' }), '疑似问答材料');
 });
 

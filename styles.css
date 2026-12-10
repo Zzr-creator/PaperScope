@@ -329,6 +329,33 @@ svg { display: block; }
 .draft-evidence h4 { margin: 0; color: var(--ink); font-size: 14px; }
 .draft-evidence p { margin: 6px 0; font-size: 12px; }
 .draft-evidence blockquote { margin: 0 0 10px; padding: 5px 0 5px 10px; border-left: 2px solid #9cb8aa; line-height: 1.65; }
+.draft-claim-preview blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid #8da899; background: #f3f7f4; overflow-wrap: anywhere; }
+.paper-tools { margin-top: 12px; }
+.evidence-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.evidence-actions .field-hint { margin: 0; }
+.evidence-assessment, .evidence-panel { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f8faf8; overflow-wrap: anywhere; }
+.evidence-assessment { margin-bottom: 10px; }
+.evidence-panel { margin-top: 8px; }
+.evidence-identity { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0; font-size: 12px; }
+.evidence-identity dt { color: var(--ink-soft); }
+.evidence-identity dd { margin: 0; }
+.evidence-trail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 12px; }
+.evidence-trail ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.evidence-trail li { padding: 8px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.evidence-trail small { display: block; margin: 4px 0; color: var(--ink-soft); }
+.evidence-trail a { margin-right: 8px; }
+.draft-outline { padding: 10px 0; margin: 12px 0; border-block: 1px solid var(--line); }
+.draft-outline summary { cursor: pointer; color: var(--green-dark); font-weight: 650; }
+.outline-add, .outline-entry { display: grid; gap: 8px; padding: 12px; margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.outline-entry h4 { color: var(--ink); margin: 0; }
+.outline-add label, .outline-entry label { margin: 0; }
+.writing-outline textarea, .writing-outline select {
+  display: block; width: 100%; min-width: 0; margin-top: 4px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); font: inherit;
+}
+.writing-outline textarea { resize: vertical; min-height: 50px; }
+.writing-outline .evidence-actions select { display: inline-block; width: auto; margin: 0 0 0 4px; }
+.writing-outline button:disabled { opacity: .5; cursor: default; }
 .modal-meta { margin: 11px 0 0; color: #718078; font-size: 11px; line-height: 1.8; }
 .modal-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 17px 0; }
 .modal-section { margin-top: 23px; }

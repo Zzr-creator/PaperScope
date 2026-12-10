@@ -185,9 +185,9 @@ const WRITING_FACETS = [
   { label: '治疗联盟', cue: /\b(?:therapeutic alliance|working alliance|therapist[ -]client relationship)\b|治疗联盟|医患关系|治疗关系/i }
 ];
 const WRITING_GENERIC = new Set('support important information specific major significant related associated effect effects available based higher lower test tests patients people influence provide model models chatbot chatbots data treatment improve changes 是否 具有 有关 通过 人们 支持 作用 得到 进行'.split(' '));
-const WRITING_RESULT = /\b(?:results?|findings?|conclusions?)\s*[:：]|\b(?:significantly|associated with|we (?:found|observed)|participants (?:reported|showed)|relative to|(?:showed|experienced) (?:greater|lower|higher|improved)|no significant)\b|结果[:：]|显著|结果显示|结果表明|研究发现|观察到/i;
+const WRITING_RESULT = /^(?:results?|findings?|conclusions?)\s*[:：]|\b(?:significantly|associated with|we (?:found|observed)|participants (?:reported|showed)|relative to|(?:showed|experienced) (?:greater|lower|higher|improved)|no significant)\b|结果[:：]|显著|结果显示|结果表明|研究发现|观察到/i;
 const WRITING_FOLLOWUP = /\b\d{1,3}[ -](?:days?|weeks?|months?|years?)\b|\b(?:one|two|three|four|six|eight|twelve)[ -](?:days?|weeks?|months?|years?)\b|\d{1,3}\s*(?:天|周|个月|年)/i;
-const WRITING_DESIGN = /\b(?:randomi[sz]\w*|meta-analysis|systematic review|cross-sectional|qualitative|observational|grounded theory|survey|semistructured interviews?)\b|随机|荟萃分析|系统综述|横断面|质性|观察性|问卷|访谈/i;
+const WRITING_DESIGN = /\b(?:randomi[sz]\w*|randomly assigned|were assigned to|meta-analysis|systematic review|cross-sectional|qualitative|observational|grounded theory|survey|semistructured interviews?)\b|随机|荟萃分析|系统综述|横断面|质性|观察性|问卷|访谈/i;
 const WRITING_ABSOLUTE = /\b(?:always|never|forever|in all cases|only way|all (?:patients|users)|impossible|inevitabl\w*)\b|永远|必然|唯一|所有患者|所有用户|一定会/i;
 const WRITING_SENTENCES = new Intl.Segmenter('en', { granularity: 'sentence' });
 const WRITING_CHINESE_WORDS = new Intl.Segmenter('zh', { granularity: 'word' });
@@ -262,12 +262,13 @@ function analyzePaperWriting(item, targets) {
       + (match?.facets.filter(facet => facet.cue.test(sentence)).length || 0) * 4;
   };
   const rankedFindings = findings.map(sentence => ({ sentence, score: evidenceScore(sentence) }))
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => Number(/^results?\s*[:：]/i.test(b.sentence)) * 4 + b.score
+      - Number(/^results?\s*[:：]/i.test(a.sentence)) * 4 - a.score);
   const quote = relation ? assessment.snippet : rankedFindings[0]?.sentence || assessment?.snippet || '';
   const matchedFindings = rankedFindings.filter(finding => finding.score > 0).map(finding => finding.sentence);
   const labels = match?.facets.map(facet => facet.label) || [];
   const basis = labels.length ? labels.join('、') : match?.overlap.slice(0, 4).join('、');
-  const relevance = match?.replacement && !basis
+  const relevance = match?.replacement
     ? '提供了可用于讨论“是否能替代专业治疗”的症状改善结果。'
     : basis ? `和原文在「${basis}」上有重合。` : '检索主题有关，暂未定位到一条有明确文本重合的草稿观点。';
   const original = match?.target.text || '';
@@ -298,11 +299,14 @@ function analyzePaperWriting(item, targets) {
 
 function draftRevisionPlan(items) {
   const byPassage = new Map();
-  items.forEach(({ writing }, index) => {
+  items.forEach(({ paper, writing }, index) => {
     if (!writing?.target || writing.priority < 3) return;
     const key = writing.target.text;
     const current = byPassage.get(key);
-    if (!current || items[current.index].writing.priority < writing.priority) byPassage.set(key, { index });
+    const existing = current && items[current.index];
+    if (!existing || existing.writing.priority < writing.priority
+      || (existing.writing.priority === writing.priority && existing.paper?.type === 'preprint'
+        && ['article', 'review', 'proceedings-article'].includes(paper?.type))) byPassage.set(key, { index });
   });
   return [...byPassage.values()].sort((a, b) => items[b.index].writing.priority - items[a.index].writing.priority)
     .slice(0, 4).map(({ index }) => index);

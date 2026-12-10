@@ -105,8 +105,34 @@ const DRAFT_SOCIAL_PAIRS = [
   [['colonial map*', 'colonial cartograph*', 'historical map*', 'cartograph*', 'mapping', '殖民制图', '历史地图', '制图'],
     ['territorial boundar*', 'imperial territori*', 'colonial border*', 'territorial', 'colonial', 'imperial', '领土边界', '殖民', '帝国', '领土']]
 ];
+const DRAFT_FISH = ['fish', 'fishes', 'zebrafish', 'danio rerio', 'carp', 'teleost*', 'medaka', 'trout', 'salmon', 'tilapia',
+  'goldfish', 'labeo rohita', 'cyprinus carpio', 'oryzias latipes', '鱼类', '鱼', '斑马鱼', '鲤鱼', '青鳉', '虹鳟', '罗非鱼'];
+const DRAFT_RODENTS = ['mouse', 'mice', 'rat', 'rats', 'rodent*', 'murine', 'murid*', 'mus musculus', 'rattus norvegicus',
+  'sprague dawley', 'wistar rats', 'c57bl/6', '啮齿动物', '鼠类', '小鼠', '大鼠'];
+const DRAFT_ADOLESCENTS = ['adolescen*', 'teenager*', 'teens', '青少年'];
+const DRAFT_CHILDREN = ['school children', 'children', 'pediatric', 'paediatric', '儿童'];
+const DRAFT_ADULTS = ['adults', 'adult participants', 'adult patients', '成年人', '成年参与者', '成年患者'];
+const DRAFT_STUDY_SCOPES = [
+  { label: '鱼类', terms: DRAFT_FISH, reject: DRAFT_RODENTS,
+    ignore: /\bfish (?:oil|meal|consumption|intake|products?)\b|鱼油|鱼粉|鱼肉|鱼制品/giu,
+    titleExclude: /\b(?:human (?:microplastics? )?exposure|human health risks?|dietary exposure|fish for human consumption)\b|人体暴露|膳食暴露|人体健康风险/i, specific: [
+    { label: '斑马鱼', terms: ['zebrafish', 'danio rerio', '斑马鱼'] },
+    { label: '青鳉', terms: ['medaka', 'oryzias latipes', '青鳉'] },
+    { label: '虹鳟', terms: ['rainbow trout', 'oncorhynchus mykiss', '虹鳟'] },
+    { label: '鲤鱼', terms: ['common carp', 'cyprinus carpio', '鲤鱼'] },
+    { label: '罗非鱼', terms: ['tilapia', 'oreochromis', '罗非鱼'] }
+  ] },
+  { label: '啮齿动物', terms: DRAFT_RODENTS, reject: DRAFT_FISH, specific: [
+    { label: '小鼠', terms: ['mouse', 'mice', 'murine', 'mus musculus', 'c57bl/6', '小鼠'] },
+    { label: '大鼠', terms: ['rat', 'rats', 'rattus norvegicus', 'sprague dawley', 'wistar rats', '大鼠'] }
+  ] },
+  { label: '青少年', terms: DRAFT_ADOLESCENTS, reject: DRAFT_ADULTS },
+  { label: '儿童', terms: DRAFT_CHILDREN, reject: DRAFT_ADULTS },
+  { label: '成人', terms: DRAFT_ADULTS, reject: [...DRAFT_ADOLESCENTS, ...DRAFT_CHILDREN], specific: [
+    { label: '老年人', terms: ['older adults', 'older people', 'elderly', '老年人', '老年群体'] }
+  ] }
+];
 const DRAFT_DOMAIN_SCOPES = {
-  'microplastic*': ['fish', 'zebrafish', 'carp', 'teleost*', 'medaka', '鱼类', '斑马鱼', '鲤鱼'],
   'glacier mass balance': ['mass loss', 'mass balance', 'ice loss', 'glacier retreat', 'glacier melt', '冰川质量', '冰川退缩', '冰川消融'],
   'literary translation': ['fiction', 'novel*', 'storytelling', '小说', '虚构作品']
 };
@@ -1222,6 +1248,42 @@ function draftMatchesGroup(text, terms) {
   });
 }
 
+function draftScopeMatches(text, terms) {
+  const normalized = (text || '').normalize('NFKC').toLowerCase().replace(/[-‐‑–]/g, ' ');
+  return terms.some(term => {
+    if (/\p{Script=Han}/u.test(term)) return normalized.includes(term);
+    const expression = term.replace(/\*$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b${expression}${term.endsWith('*') ? '' : '\\b'}`).test(normalized);
+  });
+}
+
+function draftStudyScope(text) {
+  const firstLine = text.trim().split(/\r?\n/, 1)[0];
+  const candidates = source => DRAFT_STUDY_SCOPES.filter(scope => [scope.terms, ...(scope.specific || []).map(option => option.terms)]
+    .some(terms => draftScopeMatches(scope.ignore ? source.replace(scope.ignore, '') : source, terms)));
+  const positive = source => source.split(/(?:[，,；;]?\s*(?:不看|不要|不考虑|排除)|\b(?:excluding|except for|exclude)\b)/i, 1)[0];
+  const first = candidates(positive(firstLine));
+  const matches = first.length ? first : candidates(positive(text));
+  if (matches.length !== 1) return null;
+  const scope = matches[0];
+  const input = first.length ? positive(firstLine) : positive(text);
+  const specific = scope.specific?.filter(option => draftScopeMatches(input, option.terms)) || [];
+  if (specific.length !== 1) return scope;
+  const reject = [...(scope.reject || []), ...scope.specific.filter(option => option !== specific[0]).flatMap(option => option.terms)];
+  return { ...scope, ...specific[0], reject };
+}
+
+function matchesDraftStudyScope(paper, scope) {
+  if (!scope) return true;
+  const text = `${paper.title}\n${paper.abstract || ''}`;
+  if (scope.titleExclude?.test(paper.title)) return false;
+  if (scope.reject && draftScopeMatches(text, scope.reject)) return false;
+  const matches = value => draftScopeMatches(scope.ignore ? value.replace(scope.ignore, '') : value, scope.terms);
+  if (matches(paper.title)) return true;
+  return abstractSentences(paper).some(sentence => matches(sentence)
+    && /\b(?:methods?|results?|were exposed|we (?:studied|investigated|examined|collected|sampled|assessed|measured|analy[sz]ed)|samples?|specimens?|participants?|exposure|measured|treated|showed|found|increased|reduced)\b|方法|结果|选取|纳入|暴露|测定|样本|发现|研究对象/i.test(sentence));
+}
+
 function draftDomainConceptPair(text, heading = text) {
   const pairs = [...DRAFT_DOMAIN_PAIRS, ...DRAFT_SOCIAL_PAIRS]
     .filter(pair => pair.every(group => draftMatchesGroup(text, group)));
@@ -1246,7 +1308,7 @@ function draftEnglishClaimGroups(heading) {
   return [[...new Set(subjectTerms)], [...new Set(outcomeTerms)]];
 }
 
-function draftSearchPlan(text, topics, focusText) {
+function draftSearchPlan(text, topics, focusText, scopeText = text) {
   const focusTerms = getTopicSegments(focusText).map(term => term.normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{N} -]/gu, '').trim()).filter(term => term.length > 1 && term.length <= 42).slice(0, 2);
   const mentalHealth = draftMatchesGroup(text, DRAFT_MENTAL_HEALTH_TERMS)
@@ -1256,9 +1318,12 @@ function draftSearchPlan(text, topics, focusText) {
     .sort((a, b) => Number(draftMatchesGroup(heading, b)) - Number(draftMatchesGroup(heading, a)));
   const domainPair = mentalHealth ? null : draftDomainConceptPair(text, heading);
   const claimGroups = !mentalHealth && !domainPair && concepts.length < 2 ? draftEnglishClaimGroups(heading) : null;
-  const groups = mentalHealth
+  const topicGroups = mentalHealth
     ? [DRAFT_MENTAL_HEALTH_TERMS, DRAFT_AI_TERMS]
     : domainPair || claimGroups || (concepts.length >= 2 ? concepts.slice(0, 2) : [topics.slice(0, 1), topics.slice(1)].filter(group => group.length));
+  const studyScope = draftStudyScope(scopeText);
+  const requiredGroups = [...(domainPair?.slice(2) || []), ...(studyScope ? [studyScope.terms] : [])];
+  const groups = [...topicGroups, ...(studyScope ? [studyScope.terms] : [])];
   const generative = mentalHealth && /generative\s+ai|large language models?|\bllms?\b|生成式|大语言模型/i.test(text);
   const workTypes = DRAFT_SOCIAL_PAIRS.some(pair => pair[0] === domainPair?.[0]) ? [...DRAFT_WORK_TYPES, 'book'] : DRAFT_WORK_TYPES;
   const focuses = mentalHealth ? DRAFT_MENTAL_HEALTH_FOCUSES.filter(item => item.cue.test(text)) : [];
@@ -1268,7 +1333,8 @@ function draftSearchPlan(text, topics, focusText) {
   const queryTerms = (terms, limit, includeChinese) => {
     const english = terms.filter(term => !/\p{Script=Han}/u.test(term));
     const chinese = terms.filter(term => /\p{Script=Han}/u.test(term));
-    return (usesChinese && includeChinese ? [...chinese.slice(0, 1), ...english, ...chinese.slice(1)] : [...english, ...chinese]).slice(0, limit);
+    return (usesChinese && includeChinese ? [...chinese.slice(0, 1), ...english, ...chinese.slice(1)] : [...english, ...chinese])
+      .slice(0, terms === studyScope?.terms && studyScope.reject ? Math.max(limit, 10) : limit);
   };
   const makeQuery = (label, searchGroups, perPage) => {
     const search = searchGroups.map(group => buildGroupClause(group)).join(' AND ');
@@ -1288,8 +1354,10 @@ function draftSearchPlan(text, topics, focusText) {
     queries.push(makeQuery(focus.label, [...core, queryTerms(focus.terms, 2, false)], 18));
   });
   const allowRelated = !mentalHealth && (Boolean(domainPair || claimGroups) || concepts.length >= 2);
-  const relatedQuery = allowRelated ? makeQuery('结果较少时补查', [queryTerms(groups[0], 3, true)], 18) : null;
-  return { groups, focuses: selectedFocuses, queries, generative, allowRelated, relatedQuery, workTypes, domainSpecific: Boolean(domainPair || claimGroups) };
+  const relatedQuery = allowRelated ? makeQuery('结果较少时补查', [...new Set([groups[0], ...requiredGroups])]
+    .map(group => queryTerms(group, 3, true)), 18) : null;
+  return { groups, focuses: selectedFocuses, queries, generative, allowRelated, relatedQuery, workTypes, studyScope,
+    requiredGroups, domainSpecific: Boolean(domainPair || claimGroups) };
 }
 
 function draftExcerpts(paper, terms) {
@@ -1315,6 +1383,8 @@ function draftEvidence(papers, plan) {
   for (const paper of papers) {
     const text = `${paper.title}\n${paper.abstract}`;
     const type = paper.type === 'proceedings-article' ? 'conference-paper' : paper.type;
+    if (!matchesDraftStudyScope(paper, plan.studyScope)
+      || plan.requiredGroups?.some(group => group !== plan.studyScope?.terms && !draftMatchesGroup(text, group))) continue;
     const groupMatches = plan.groups.map(group => draftMatchesGroup(text, group));
     const exact = groupMatches.every(Boolean);
     if (!(plan.workTypes || DRAFT_WORK_TYPES).includes(type) || (!exact && !(plan.allowRelated && groupMatches[0]))) continue;
@@ -1347,7 +1417,8 @@ function draftEvidence(papers, plan) {
   return [...new Set([...matchingFocus, ...unique])].slice(0, 8);
 }
 
-function renderDraftEvidence(items) {
+function renderDraftEvidence(items, studyScope) {
+  if (!items.length && studyScope) return `<p>当前题名和公开摘要中未找到可确认研究对象为「${escapeHTML(studyScope.label)}」的文献。可补充具体物种或研究对象名称后重试。</p>`;
   if (!items.length) return '<p>未找到文本明确匹配这些主题的论文。可试试中英文关键词，或只粘贴标题和摘要重新分析。</p>';
   return `<p class="field-hint">以下摘录来自公开摘要。它们提供可核查的线索，请结合研究对象、方法和原文判断是否支持你的论点。</p>
     ${draftRevisionPlanMarkup(items)}
@@ -1359,7 +1430,7 @@ function renderDraftEvidence(items) {
         <h4>${escapeHTML(paper.title)}</h4>
         <p class="modal-meta">${escapeHTML(authorPreview(paper.authors))} · ${escapeHTML(paper.source)} · ${escapeHTML(paper.year || '年份未知')}</p>
         <p>${escapeHTML([typeNames[paper.type], ...focuses.map(focus => focus.label)].filter(Boolean).join(' · '))}</p>
-        ${relatedOnly ? '<p class="field-hint">相关线索 · 仅匹配一个核心概念</p>' : ''}
+        ${relatedOnly ? `<p class="field-hint">相关线索 · ${studyScope ? '符合研究对象，部分主题匹配' : '仅匹配一个核心概念'}</p>` : ''}
         ${assessment ? claimEvidenceMarkup(assessment) : ''}
         ${paperWritingMarkup(writing, index)}
         ${snippet ? `<p><strong>可核对的摘要原句</strong></p><blockquote>${escapeHTML(snippet)}</blockquote>` : ''}
@@ -1387,11 +1458,12 @@ async function analyzeDraft(draft, output, focusText = '', claim = '') {
   const controller = new AbortController();
   state.draftRequestController = controller;
   const searchContext = claim ? `${claim}\n${body.split(/\r?\n/, 1)[0].slice(0, 190)}` : body;
-  const plan = draftSearchPlan(searchContext, topics, focusText || claimFocusHint(claim));
+  const plan = draftSearchPlan(searchContext, topics, focusText || claimFocusHint(claim), claim || body);
   const listedQueries = plan.relatedQuery ? [...plan.queries, plan.relatedQuery] : plan.queries;
   output.innerHTML = `${claim ? `<section class="draft-claim-preview"><h3>正在核查的论点</h3><blockquote>${escapeHTML(claim)}</blockquote><p class="field-hint">证据关系是按公开摘要和可识别的结果方向初判的。</p></section>` : ''}
     <section class="draft-topics"><h3>相关话题</h3>
-    <ul>${topics.map(topic => `<li>${escapeHTML(topic)}</li>`).join('')}</ul></section>
+    <ul>${topics.map(topic => `<li>${escapeHTML(topic)}</li>`).join('')}</ul>
+    ${plan.studyScope ? `<p class="field-hint">研究对象限定为「${escapeHTML(plan.studyScope.label)}」</p>` : ''}</section>
     <details class="actual-query"><summary>查看检索式</summary>${listedQueries.map(query => `<p>${query.label}<br><code>${escapeHTML(query.search)}</code></p>`).join('')}</details>
     <section><h3>研究观点与证据线索</h3><div data-draft-evidence aria-live="polite">正在按主题和论点检索…</div></section>`;
   const evidence = output.querySelector('[data-draft-evidence]');
@@ -1424,10 +1496,10 @@ async function analyzeDraft(draft, output, focusText = '', claim = '') {
       items.sort((a, b) => order[a.assessment.relation] - order[b.assessment.relation] || b.writing.priority - a.writing.priority);
     }
     evidence.innerHTML = (partial ? '<p>部分检索未完成，目前展示已返回的结果。</p>' : '')
-      + renderDraftEvidence(items);
+      + renderDraftEvidence(items, plan.studyScope);
     evidence.querySelectorAll?.('[data-draft-paper-tools]').forEach((host, index) => {
       const { paper, assessment, writing } = items[index];
-      mountPaperTools(host, paper, { claim: claim || writing.target?.text || '', assessment: {
+      mountPaperTools(host, paper, { claim: claim || writing.target?.text || '', studyScope: plan.studyScope, assessment: {
         ...assessment, relation: assessment?.relation || writing.relation,
         snippet: ['support', 'counter'].includes(assessment?.relation) ? assessment.snippet
           : writing.quote || assessment?.snippet || items[index].excerpts[0]?.text,

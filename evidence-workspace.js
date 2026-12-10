@@ -295,7 +295,8 @@ function writingSentences(text) {
 function draftWritingTargets(body, claim = '') {
   const paragraphs = body.split(/\n[ \t\r]*\n+/).map(text => text.trim()).filter(Boolean);
   const target = (text, paragraph, selected = false) => ({ text, paragraph, selected,
-    terms: writingKeywords(text), facets: WRITING_FACETS.filter(facet => facet.cue.test(text)), groups: draftDomainConceptPair(text) || [] });
+    terms: writingKeywords(text), facets: WRITING_FACETS.filter(facet => facet.cue.test(text)),
+    groups: draftDomainConceptPair(text) || [], studyScope: draftStudyScope(text) });
   if (claim) return [target(claim, paragraphs.findIndex(text => text.includes(claim)) + 1, true)];
   return paragraphs.flatMap((paragraph, index) => writingSentences(paragraph)
     .filter(sentence => /[.!?。！？]$|\s(?:is|are|was|were|has|have|shows?|suggests?)\s|[是有]/i.test(sentence))
@@ -319,7 +320,12 @@ function analyzePaperWriting(item, targets) {
   const trial = clinicalContext ? clinicalWritingEvidence(abstractSentences) : null;
   const methodText = methods.join(' ');
   const comparators = trial?.comparators || [];
-  const candidates = targets.map(target => {
+  const scopedTargets = targets.filter(target => matchesDraftStudyScope(paper, target.studyScope)
+    && (!target.groups[2] || draftMatchesGroup(articleText, target.groups[2])));
+  if (targets.length && !scopedTargets.length) return { priority: 0, quote: '', relation: '',
+    action: '继续查找范围内证据', relevance: '当前题名和公开摘要无法确认与稿件指定的范围一致。',
+    advice: '从同一研究对象或范围的文献中选择证据。' };
+  const candidates = scopedTargets.map(target => {
     const overlap = [...target.terms].filter(term => articleTerms.has(term));
     const facets = target.facets.filter(facet => articleFacets.has(facet));
     const matchedGroups = target.groups.filter(group => draftMatchesGroup(articleText, group));
@@ -332,7 +338,6 @@ function analyzePaperWriting(item, targets) {
       + matchedGroups.length * 4 + (fullDomainMatch ? 8 : 0) + (replacement ? 5 : 0);
     return { target, overlap, facets, replacement, score, matchedGroups, fullDomainMatch };
   }).filter(match => match.score > 0 && (match.target.selected || match.facets.length || match.fullDomainMatch
-    || (match.target.groups.length > 2 && match.target.groups.slice(0, 2).every(group => match.matchedGroups.includes(group)))
     || match.overlap.length >= 2 || match.replacement));
   candidates.sort((a, b) => b.score - a.score);
   const match = candidates[0];
@@ -363,9 +368,6 @@ function analyzePaperWriting(item, targets) {
 
   if (!abstract) return suggestion(0, '先查原文', '查看全文的方法和结果后，再决定它适合支持哪条论点。');
   if (!match) return suggestion(0, '补充背景', '可作为延伸阅读。若要写进正文，先指出它与你的问题共享的研究对象或指标。');
-  if (match.target.groups[2] && !match.matchedGroups.includes(match.target.groups[2])) {
-    return suggestion(1, '核对研究范围', '当前摘要只覆盖部分问题。先查全文确认是否研究了原句指定的人群、材料或结果，再决定能否使用这项证据。');
-  }
   if (match.replacement) return suggestion(5, '区分研究疗效与独立替代', replacementAdvice(trial));
   if (relation === 'counter') return suggestion(5, '加入反方证据', '在原句后呈现方向相反的结果，再比较两边的样本、测量指标与研究条件，解释结论适用的范围。');
   if (matchedFindings.length && studyIndicators(paper) === '档案研究线索') {
@@ -563,8 +565,13 @@ async function fetchCitationTrail(paper, signal) {
   });
 }
 
-function citationTrailMarkup(groups) {
-  return `<p class="field-hint">OpenAlex 已建立引用关系的记录，每组最多显示 12 篇。引用关系可用于追踪观点、复现和批评。</p>
+function scopeCitationTrail(groups, studyScope) {
+  return studyScope ? groups.map(group => ({ ...group, count: undefined,
+    records: group.records.filter(entry => matchesDraftStudyScope(entry, studyScope)) })) : groups;
+}
+
+function citationTrailMarkup(groups, studyScope) {
+  return `<p class="field-hint">${studyScope ? `显示当前引用样本中可确认研究对象为「${escapeHTML(studyScope.label)}」的文献。` : 'OpenAlex 已建立引用关系的记录，每组最多显示 12 篇。'}引用关系可用于追踪观点、复现和批评。</p>
     <div class="evidence-trail">${groups.map(({ label, count, records, error, incomplete }, groupIndex) => `<section>
       <h4>${label}${Number.isFinite(count) ? `（${formatNumber(count)}）` : ''}</h4>
       ${error ? `<p>${escapeHTML(error)}</p>` : ''}
@@ -581,7 +588,7 @@ function citationTrailMarkup(groups) {
     </section>`).join('')}</div>`;
 }
 
-function mountPaperTools(host, paper, { claim = '', assessment = null, initial = '' } = {}) {
+function mountPaperTools(host, paper, { claim = '', assessment = null, initial = '', studyScope = null } = {}) {
   if (!host) return;
   host.innerHTML = `<p class="field-hint">${escapeHTML([evidenceMaterialType(paper), studyIndicators(paper)].filter(Boolean).join(' · '))}</p>
     <div class="evidence-actions">
@@ -632,9 +639,9 @@ function mountPaperTools(host, paper, { claim = '', assessment = null, initial =
     trailButton.disabled = true;
     trailPanel.textContent = '正在查询引用关系…';
     try {
-      trail ||= await fetchCitationTrail(paper, scope);
+      trail ||= scopeCitationTrail(await fetchCitationTrail(paper, scope), studyScope);
       if (!visible()) return;
-      trailPanel.innerHTML = citationTrailMarkup(trail);
+      trailPanel.innerHTML = citationTrailMarkup(trail, studyScope);
       trailPanel.querySelectorAll('[data-trail-group]').forEach(button => {
         const entry = trail[Number(button.dataset.trailGroup)].records[Number(button.dataset.trailIndex)];
         const refresh = () => { button.textContent = isPaperSaved(entry) ? '已收藏' : '收藏论文'; };

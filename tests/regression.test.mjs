@@ -101,7 +101,8 @@ function loadApp(session = new Map()) {
     state, els, MAX_BASIC_PAGE, MAX_BASIC_RESULTS, PAGE_SIZE, SUBSCRIPTION_PAGE_SIZE,
     buildSearchClause, buildApiUrl, getCitation, bibtexKey, renderPagination, performSearch,
     fetchSubscriptionWindow, subscribeCurrent, checkSubscriptions, openLibrary, openInsights,
-    closeModal, normalizePaper, paperKey, restoreSharedSearch, extractDraftTopics, analyzeDraft
+    closeModal, normalizePaper, paperKey, restoreSharedSearch, extractDraftTopics, analyzeDraft,
+    draftBody, draftSearchPlan, draftEvidence
   };`, context);
   return { app: context.__app, context, document, localStorage, noteTextareas };
 }
@@ -454,9 +455,10 @@ test('研究助手提取中英文话题并仅发送少量主题词，展示摘�
   context.fetch = async (url, options) => {
     const request = new URL(url);
     const query = request.searchParams.get('filter');
-    assert.match(query, /"generative ai"/i);
-    assert.match(query, /"psychotherapy"/i);
-    assert.match(query, / OR /);
+    assert.match(query, /^type:article\|review\|conference-paper\|preprint\|book-chapter,/);
+    assert.match(query, /"chatbot\*"|"generative ai"/i);
+    assert.match(query, /title_and_abstract\.search\.exact:\("psychotherap\*"/i);
+    assert.match(query, / AND /);
     assert.doesNotMatch(query, /confidential@example\.org|This draft addresses/i);
     assert.equal(options.body, undefined);
     return response([raw, rawPaper('irrelevant', 'Unrelated fixture')]);
@@ -467,6 +469,39 @@ test('研究助手提取中英文话题并仅发送少量主题词，展示摘�
   assert.ok(evidence.innerHTML.includes(limitation));
   assert.match(evidence.innerHTML, /https:\/\/openalex\.org\/Wdraft-1/);
   assert.doesNotMatch(evidence.innerHTML, /Unrelated fixture/);
+});
+
+test('研究助手综合核心主题和具体论点，排除教育结果、问答记录和重复条目', async () => {
+  const { app, context } = loadApp();
+  const draft = "Writer’s Memo\nEducation and language teaching.\n\n\n\nGenerative AI in psychotherapy\nAI chatbot safety, stigma, emotional dependence and treatment outcomes.\n\nReferences\nUnrelated botany references.";
+  const body = app.draftBody(draft);
+  assert.doesNotMatch(body, /education|botany/i);
+  const plan = app.draftSearchPlan(body, app.extractDraftTopics(body), 'digital literacy');
+  assert.equal(plan.queries.length, 4);
+  assert.ok(plan.queries.some(query => / AND "digital literacy"/.test(query.search)));
+  assert.ok(plan.queries.every(query => /psychotherap\*.* AND .*chatbot\*/.test(query.search)));
+  const purpose = 'This study aims to examine the limitations of generative AI in psychotherapy.';
+  const actualLimitation = 'A limitation is the lack of long-term follow-up.';
+  const works = [
+    rawPaper('education', 'Using generative AI for classroom instruction'),
+    { ...rawPaper('qa', 'Generative AI and psychotherapy'), type: 'other' },
+    rawPaper('purpose', 'Generative AI and psychotherapy: A qualitative review'),
+    rawPaper('safety', 'Stigma in large language models for mental health'),
+    rawPaper('duplicate', 'Stigma in large language models for mental health'),
+    rawPaper('letter', 'A Letter about a generative AI psychotherapy trial')
+  ];
+  works[2].abstract_inverted_index = {};
+  `${purpose} ${actualLimitation}`.split(' ').forEach((word, index) => {
+    (works[2].abstract_inverted_index[word] ||= []).push(index);
+  });
+  const evidence = { innerHTML: '', textContent: '' };
+  context.fetch = async url => new URL(url).searchParams.get('filter').includes('digital literacy')
+    ? { ok: false, status: 429, json: async () => ({}) } : response(works);
+  await app.analyzeDraft(draft, { innerHTML: '', querySelector: () => evidence }, 'digital literacy');
+  assert.match(evidence.innerHTML, /部分检索未完成/);
+  assert.doesNotMatch(evidence.innerHTML, /classroom|>Generative AI and psychotherapy<|This study aims|A Letter about/);
+  assert.match(evidence.innerHTML, /局限与未来研究<\/strong><\/p><blockquote>A limitation is the lack/);
+  assert.equal(evidence.innerHTML.match(/Stigma in large language models for mental health/g).length, 1);
 });
 
 test('研究助手在取消后不呈现旧结果，并在 API 失败时保留本地话题', async () => {
